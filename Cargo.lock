@@ -995,8 +995,9 @@ dependencies = [
 
 [[package]]
 name = "librime-sys"
-version = "0.1.0"
-source = "git+https://github.com/lotem/librime-sys.git#46580040c9ed3250b8256daacc376b241f77ddfc"
+version = "0.5.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "9e6f7f0891ba26e3d6d9e0d26c7477b0a7a2a57bae06ff4105492b2d5511b6bd"
 dependencies = [
  "bindgen",
 ]
