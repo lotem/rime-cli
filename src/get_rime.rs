@@ -9,7 +9,6 @@ use std::{
     path::{Path, PathBuf},
     time::Instant,
 };
-use tokio;
 
 #[derive(serde::Deserialize)]
 struct 附件信息 {
@@ -39,7 +38,7 @@ async fn 全部附件下載鏈接清單(
     } else {
         format!(
             "https://api.github.com/repos/rime/librime/releases/tags/{}",
-            &版本名
+            版本名
         )
     };
     let mut 附件下載鏈接清單: Vec<附件信息> = Vec::new();
@@ -100,30 +99,28 @@ fn 獲取最終下載鏈接(
         "macOS" => "universal",
         _ => unreachable!(),
     };
-    let 系統模式 = Regex::new(&系統).unwrap();
-    let 構建模式 = Regex::new(&構建).unwrap();
+    let 系統模式 = Regex::new(系統).unwrap();
+    let 構建模式 = Regex::new(構建).unwrap();
     // 小狼毫根據當前系統狀態，保留正確的位數
     #[cfg(windows)]
     let 架構模式 = Regex::new(&視窗組件::獲取小狼毫架構模式()).unwrap();
-
+    let 依賴組件模式 = Regex::new("deps").unwrap();
     for 附件 in 鏈接清單 {
         let 鏈接 = &附件.下載鏈接;
         // 排除deps附件
         #[cfg(windows)]
         {
-            let mut 判斷條件 = 系統模式.is_match(&鏈接)
-                && 構建模式.is_match(&鏈接)
-                && !Regex::new("deps").unwrap().is_match(&鏈接);
-            判斷條件 = 判斷條件 && 架構模式.is_match(&鏈接);
+            let mut 判斷條件 =
+                系統模式.is_match(鏈接) && 構建模式.is_match(鏈接) && !依賴組件模式.is_match(鏈接);
+            判斷條件 = 判斷條件 && 架構模式.is_match(鏈接);
             if 判斷條件 {
                 return Some(附件);
             }
         }
         #[cfg(not(windows))]
         {
-            let 判斷條件 = 系統模式.is_match(&鏈接)
-                && 構建模式.is_match(&鏈接)
-                && !Regex::new("deps").unwrap().is_match(&鏈接);
+            let 判斷條件 =
+                系統模式.is_match(鏈接) && 構建模式.is_match(鏈接) && !依賴組件模式.is_match(鏈接);
             if 判斷條件 {
                 return Some(附件);
             }
@@ -368,7 +365,7 @@ fn 解壓並更新引擎(_文件名: &String) -> anyhow::Result<()> {
     todo!("還不會做呢！");
 }
 
-pub fn 更新引擎庫(版本: &String, 參數: &下載參數) -> anyhow::Result<()> {
+pub fn 更新引擎庫(版本: &str, 參數: &下載參數) -> anyhow::Result<()> {
     let 代理 = 參數.代理地址();
     // token 允許從參數傳入，也允許回退到環境變量；
     let token_owned = match 參數.令牌() {
@@ -380,7 +377,7 @@ pub fn 更新引擎庫(版本: &String, 參數: &下載參數) -> anyhow::Result
     };
     let 令牌 = token_owned.as_deref();
     let 附件 = 獲取最終下載鏈接(Some(版本), 代理, 令牌);
-    let 倉庫 = 參數.倉庫域名().unwrap_or_else(|| "github.com").to_string();
+    let 倉庫 = 參數.倉庫域名().unwrap_or("github.com").to_string();
     if let Some(附件) = 附件 {
         下載並更新引擎庫(&附件, 倉庫, 代理)
     } else {

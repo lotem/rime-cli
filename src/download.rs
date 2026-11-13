@@ -101,11 +101,7 @@ mod git {
         let message = if let Some(stats) = &state.progress {
             let network_pct = (100 * stats.received_objects()) / stats.total_objects();
             let index_pct = (100 * stats.indexed_objects()) / stats.total_objects();
-            let co_pct = if state.total > 0 {
-                (100 * state.current) / state.total
-            } else {
-                0
-            };
+            let co_pct = (100 * state.current).checked_div(state.total).unwrap_or(0);
             let kbytes = stats.received_bytes() / 1024;
             if stats.received_objects() == stats.total_objects() {
                 format!(
