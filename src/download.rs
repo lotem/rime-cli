@@ -89,7 +89,9 @@ mod git {
     use indicatif::{ProgressBar, ProgressStyle};
     use std::cell::RefCell;
     use std::path::{Path, PathBuf};
+    use std::rc::Rc;
     use std::sync::Once;
+    use std::time::Duration;
 
     /// 以 libcurl 註冊 HTTP/HTTPS 傳輸後端 (支持 Happy Eyeballs 雙棧快速回退),
     /// 避免 libgit2 內置 socket 在 IPv6 不可達時長時間阻塞等待系統 TCP 超時.
@@ -127,8 +129,12 @@ mod git {
             state.pb.set_position(state.current as u64);
         }
         let message = if let Some(stats) = &state.progress {
-            let network_pct = (100 * stats.received_objects()) / stats.total_objects();
-            let index_pct = (100 * stats.indexed_objects()) / stats.total_objects();
+            let network_pct = (100 * stats.received_objects())
+                .checked_div(stats.total_objects())
+                .unwrap_or(0);
+            let index_pct = (100 * stats.indexed_objects())
+                .checked_div(stats.total_objects())
+                .unwrap_or(0);
             let co_pct = (100 * state.current).checked_div(state.total).unwrap_or(0);
             let kbytes = stats.received_bytes() / 1024;
             if stats.received_objects() == stats.total_objects() {
@@ -172,27 +178,32 @@ mod git {
     }
 
     fn create_pbar_and_opts(
+        label: &str,
         proxy: Option<&str>,
     ) -> (ProgressBar, FetchOptions<'static>, CheckoutBuilder<'static>) {
-        let pb = ProgressBar::new(0);
+        let pb = ProgressBar::no_length();
         pb.set_style(
             ProgressStyle::default_bar()
                 .template("{spinner:.green} [{elapsed_precise}] [{bar:40}] [eta: {eta}]\n  {msg}")
                 .unwrap()
                 .progress_chars("█>-"),
         );
+        pb.set_message(label.to_string());
+        pb.enable_steady_tick(Duration::from_millis(100));
+
         let pb_clone = pb.clone();
-        let state: &'static RefCell<State> = Box::leak(Box::new(RefCell::new(State {
+        let state = Rc::new(RefCell::new(State {
             progress: None,
             total: 0,
             current: 0,
             path: None,
             pb,
-        })));
+        }));
 
+        let transfer_state = Rc::clone(&state);
         let mut cb = RemoteCallbacks::new();
         cb.transfer_progress(move |stats| {
-            let mut state = state.borrow_mut();
+            let mut state = transfer_state.borrow_mut();
             state.progress = Some(stats.to_owned());
             update_progress_bar(&mut state);
             true
@@ -220,14 +231,13 @@ mod git {
 
     pub fn clone(url: &str, path: &Path, proxy: Option<&str>) -> Result<(), git2::Error> {
         ensure_curl_transport(proxy)?;
-        let (pb, fo, co) = create_pbar_and_opts(proxy);
+        let (pb, fo, co) = create_pbar_and_opts(&format!("正在克隆 {}", url), proxy);
         let mut builder = RepoBuilder::new();
         builder.fetch_options(fo).with_checkout(co);
         // 完整拉取所有遠端分支 (+refs/heads/*:refs/remotes/origin/*),
         // 並由 libgit2 自動根據遠端 HEAD 建立 refs/remotes/origin/HEAD 指向遠端默認分支
         builder.clone(url, path)?;
-        pb.finish();
-        println!();
+        pb.finish_and_clear();
 
         Ok(())
     }
@@ -237,29 +247,33 @@ mod git {
         remote: &mut Remote,
         proxy: Option<&str>,
     ) -> Result<(), git2::Error> {
-        let (pb, mut fo, _co) = create_pbar_and_opts(proxy);
+        let remote_name = remote.name().unwrap_or("origin").to_string();
+        let remote_url = remote.url().unwrap_or("").to_string();
+        let label = if remote_url.is_empty() {
+            format!("正在拉取 {}", remote_name)
+        } else {
+            format!("正在拉取 {}", remote_url)
+        };
+        log::debug!("正在拉取遠端 {} ({})", remote_name, remote_url);
+        let (pb, mut fo, _co) = create_pbar_and_opts(&label, proxy);
         // Always fetch all tags.
         // Perform a download and also update tips
         fo.download_tags(AutotagOption::All);
-        println!("Fetching {} for repo", remote.name().unwrap_or("origin"));
         remote.fetch(refs, Some(&mut fo), None)?;
-        pb.finish();
+        pb.finish_and_clear();
 
-        // If there are local objects (we got a thin pack), then tell the user
-        // how many objects we saved from having to cross the network.
         let stats = remote.stats();
         if stats.local_objects() > 0 {
-            println!(
-                "Received {}/{} objects in {} bytes (used {} local \
-                objects)",
+            log::debug!(
+                "已接收 {}/{} 個對象, 共 {} 字節 (復用 {} 個本地對象)",
                 stats.indexed_objects(),
                 stats.total_objects(),
                 stats.received_bytes(),
                 stats.local_objects()
             );
         } else {
-            println!(
-                "\rReceived {}/{} objects in {} bytes",
+            log::debug!(
+                "已接收 {}/{} 個對象, 共 {} 字節",
                 stats.indexed_objects(),
                 stats.total_objects(),
                 stats.received_bytes()
@@ -342,7 +356,7 @@ mod git {
                 ),
             ));
         } else {
-            log::debug!("分支 {} 已是最新提交，無需合併", remote_branch);
+            log::debug!("分支 {} 已是最新提交, 無需合併", remote_branch);
         }
         Ok(())
     }
