@@ -83,8 +83,8 @@ fn 同步既存倉庫(本地路徑: &Path, 代理: Option<&str>) -> anyhow::Resu
 mod git {
     use git2::build::{CheckoutBuilder, RepoBuilder};
     use git2::{
-        AnnotatedCommit, AutotagOption, ErrorClass, ErrorCode, FetchOptions, Progress,
-        ProxyOptions, Reference, Remote, RemoteCallbacks, Repository,
+        AnnotatedCommit, AutotagOption, ErrorClass, ErrorCode, FetchOptions, Oid, Progress,
+        ProxyOptions, Reference, Remote, RemoteCallbacks, Repository, ResetType, StatusOptions,
     };
     use indicatif::{ProgressBar, ProgressStyle};
     use std::cell::RefCell;
@@ -283,6 +283,74 @@ mod git {
         Ok(())
     }
 
+    /// 校驗本地倉庫工作區與暫存區無未提交修改, 防止切換分支或重置歷史時覆蓋用家改動
+    fn ensure_clean_worktree(repo: &Repository) -> Result<(), git2::Error> {
+        let mut opts = StatusOptions::new();
+        opts.include_untracked(false)
+            .include_ignored(false)
+            .include_unmodified(false);
+        let statuses = repo.statuses(Some(&mut opts))?;
+        if !statuses.is_empty() {
+            let dirty_files: Vec<String> = statuses
+                .iter()
+                .filter_map(|e| e.path().map(str::to_string))
+                .take(5)
+                .collect();
+            let workdir = repo.workdir().unwrap_or_else(|| repo.path());
+            return Err(git2::Error::new(
+                ErrorCode::Modified,
+                ErrorClass::Checkout,
+                format!(
+                    "本地倉庫存在未提交的修改, 拒絕覆蓋工作區: {} [{}]",
+                    workdir.display(),
+                    dirty_files.join(", ")
+                ),
+            ));
+        }
+        Ok(())
+    }
+
+    /// 在確認工作區乾淨後, 以安全模式檢出目標樹 (同時防止覆蓋同名未追蹤文件)
+    fn checkout_tree_safely(repo: &Repository, target: &git2::Object) -> Result<(), git2::Error> {
+        ensure_clean_worktree(repo)?;
+        let mut cb = CheckoutBuilder::new();
+        cb.safe();
+        repo.checkout_tree(target, Some(&mut cb))?;
+        Ok(())
+    }
+
+    /// 檢查本地 HEAD 提交是否曾出現在遠端跟蹤分支的 reflog 中,
+    /// 以區分 [遠端強制推送改寫歷史] 與 [本地自行新增提交]
+    fn was_previously_on_remote(repo: &Repository, remote_ref: &str, oid: Oid) -> bool {
+        if oid.is_zero() {
+            return false;
+        }
+        let Ok(reflog) = repo.reflog(remote_ref) else {
+            return false;
+        };
+        reflog
+            .iter()
+            .any(|entry| entry.id_old() == oid || entry.id_new() == oid)
+    }
+
+    fn reset_to_remote(
+        repo: &Repository,
+        remote_branch: &str,
+        old_oid: Oid,
+        target_oid: Oid,
+    ) -> Result<(), git2::Error> {
+        let target_obj = repo.find_object(target_oid, None)?;
+        checkout_tree_safely(repo, &target_obj)?;
+        repo.reset(&target_obj, ResetType::Mixed, None)?;
+        log::warn!(
+            "遠端分支 {} 歷史已改寫, 已將本地分支從 {} 重置至 {}",
+            remote_branch,
+            old_oid,
+            target_oid
+        );
+        Ok(())
+    }
+
     fn fast_forward(
         repo: &Repository,
         lb: &mut Reference,
@@ -292,71 +360,91 @@ mod git {
             Some(s) => s.to_string(),
             None => String::from_utf8_lossy(lb.name_bytes()).to_string(),
         };
+        let target_obj = repo.find_object(rc.id(), None)?;
+        checkout_tree_safely(repo, &target_obj)?;
         let msg = format!("Fast-Forward: Setting {} to id: {}", name, rc.id());
         log::info!("{}", msg);
         lb.set_target(rc.id(), &msg)?;
         repo.set_head(&name)?;
-        repo.checkout_head(Some(
-            CheckoutBuilder::default()
-                // For some reason the force is required to make the working directory actually get updated
-                // I suspect we should be adding some logic to handle dirty working directory states
-                // but this is just an example so maybe not.
-                .force(),
-        ))?;
         Ok(())
     }
 
     fn do_merge<'a>(
         repo: &'a Repository,
         remote_branch: &str,
+        remote_ref: &str,
         fetch_commit: AnnotatedCommit<'a>,
     ) -> Result<(), git2::Error> {
-        // 1. do a merge analysis
+        let target_oid = fetch_commit.id();
+        let head_oid = repo.head().ok().and_then(|h| h.target());
+        if head_oid == Some(target_oid) {
+            log::debug!("分支 {} 已是最新提交, 無需合併", remote_branch);
+            return Ok(());
+        }
+
+        // 1. 執行合併分析
         let analysis = repo.merge_analysis(&[&fetch_commit])?;
 
-        // 2. Do the appropriate merge
+        // 2. 依據分析結果執行快進, 遠端歷史改寫重置或報錯保護
         if analysis.0.is_fast_forward() {
-            log::debug!("Doing a fast forward on {}", remote_branch);
-            // do a fast forward
+            log::debug!("對分支 {} 執行快進合併", remote_branch);
             let refname = format!("refs/heads/{}", remote_branch);
             match repo.find_reference(&refname) {
                 Ok(mut r) => {
                     fast_forward(repo, &mut r, &fetch_commit)?;
                 }
                 Err(_) => {
-                    // The branch doesn't exist so just set the reference to the
-                    // commit directly. Usually this is because you are pulling
-                    // into an empty repository.
+                    let target_obj = repo.find_object(target_oid, None)?;
+                    checkout_tree_safely(repo, &target_obj)?;
                     repo.reference(
                         &refname,
-                        fetch_commit.id(),
+                        target_oid,
                         true,
-                        &format!("Setting {} to {}", remote_branch, fetch_commit.id()),
+                        &format!("Setting {} to {}", remote_branch, target_oid),
                     )?;
                     repo.set_head(&refname)?;
-                    repo.checkout_head(Some(
-                        CheckoutBuilder::default()
-                            .allow_conflicts(true)
-                            .conflict_style_merge(true)
-                            .force(),
-                    ))?;
                 }
-            };
+            }
         } else if analysis.0.is_normal() {
-            // will not do a normal merge
-            let head_commit = repo.reference_to_annotated_commit(&repo.head()?)?;
-            // TODO: print the message and then checkout deteched head.
-            return Err(git2::Error::new(
-                ErrorCode::NotFastForward,
-                ErrorClass::Repository,
-                format!(
-                    "Cannot fast-forward: HEAD {} -x-> FETCH_HEAD {}",
-                    head_commit.id(),
-                    fetch_commit.id()
-                ),
-            ));
-        } else {
-            log::debug!("分支 {} 已是最新提交, 無需合併", remote_branch);
+            let old_oid = head_oid.ok_or_else(|| {
+                git2::Error::new(
+                    ErrorCode::UnbornBranch,
+                    ErrorClass::Reference,
+                    format!("無法解析分支 {} 的當前 HEAD 提交", remote_branch),
+                )
+            })?;
+            if was_previously_on_remote(repo, remote_ref, old_oid) {
+                reset_to_remote(repo, remote_branch, old_oid, target_oid)?;
+            } else {
+                let workdir = repo.workdir().unwrap_or_else(|| repo.path());
+                return Err(git2::Error::new(
+                    ErrorCode::NotFastForward,
+                    ErrorClass::Repository,
+                    format!(
+                        "本地分支 {} 與遠端已分叉且包含本地提交 (HEAD: {}, origin/{}: {}), 拒絕自動覆蓋: {}",
+                        remote_branch,
+                        old_oid,
+                        remote_branch,
+                        target_oid,
+                        workdir.display()
+                    ),
+                ));
+            }
+        } else if analysis.0.is_up_to_date() {
+            if let Some(old_oid) = head_oid {
+                if was_previously_on_remote(repo, remote_ref, old_oid) {
+                    // 遠端分支強制回退至較早的祖先提交
+                    reset_to_remote(repo, remote_branch, old_oid, target_oid)?;
+                } else {
+                    log::warn!(
+                        "本地分支 {} 領先遠端提交 (HEAD: {}, origin/{}: {}), 保留本地提交",
+                        remote_branch,
+                        old_oid,
+                        remote_branch,
+                        target_oid
+                    );
+                }
+            }
         }
         Ok(())
     }
@@ -438,24 +526,26 @@ mod git {
         let local_ref = format!("refs/heads/{}", target_branch);
         let remote_ref = format!("refs/remotes/origin/{}", target_branch);
 
-        // 若遠端跟蹤分支存在 (包含新克隆或剛 pull 拉取的新增分支), 同步並快進本地分支
+        // 若遠端跟蹤分支存在 (包含新克隆或剛 pull 拉取的新增分支), 同步並更新本地分支
         if let Ok(remote_reference) = repo.find_reference(&remote_ref) {
             let fetch_commit = repo.reference_to_annotated_commit(&remote_reference)?;
             if repo.find_reference(&local_ref).is_ok() {
-                let already_checked_out = repo
-                    .head()
-                    .ok()
-                    .map(|h| {
-                        h.name() == Some(local_ref.as_str())
-                            && h.target() == Some(fetch_commit.id())
-                    })
-                    .unwrap_or(false);
-                if !already_checked_out {
-                    repo.set_head(&local_ref)?;
-                    repo.checkout_head(Some(CheckoutBuilder::default().force()))?;
-                    do_merge(&repo, &target_branch, fetch_commit)?;
+                let head = repo.head().ok();
+                let on_target_branch =
+                    head.as_ref().and_then(|h| h.name()) == Some(local_ref.as_str());
+                let already_up_to_date = on_target_branch
+                    && head.as_ref().and_then(|h| h.target()) == Some(fetch_commit.id());
+                if !already_up_to_date {
+                    if !on_target_branch {
+                        let local_obj = repo.revparse_single(&local_ref)?;
+                        checkout_tree_safely(&repo, &local_obj)?;
+                        repo.set_head(&local_ref)?;
+                    }
+                    do_merge(&repo, &target_branch, &remote_ref, fetch_commit)?;
                 }
             } else {
+                let target_obj = repo.find_object(fetch_commit.id(), None)?;
+                checkout_tree_safely(&repo, &target_obj)?;
                 repo.reference(
                     &local_ref,
                     fetch_commit.id(),
@@ -463,16 +553,28 @@ mod git {
                     &format!("Checkout remote branch {}", target_branch),
                 )?;
                 repo.set_head(&local_ref)?;
-                repo.checkout_head(Some(CheckoutBuilder::default().force()))?;
             }
         } else if repo.find_reference(&local_ref).is_ok() {
             // 無遠端跟蹤分支但存在本地分支 (例如本地測試倉庫)
-            repo.set_head(&local_ref)?;
-            repo.checkout_head(Some(CheckoutBuilder::default().force()))?;
+            let on_target_branch = repo
+                .head()
+                .ok()
+                .and_then(|h| h.name().map(str::to_string))
+                .as_deref()
+                == Some(local_ref.as_str());
+            if !on_target_branch {
+                let local_obj = repo.revparse_single(&local_ref)?;
+                checkout_tree_safely(&repo, &local_obj)?;
+                repo.set_head(&local_ref)?;
+            }
         } else if let Ok(tag_ref) = repo.find_reference(&format!("refs/tags/{}", target_branch)) {
             let commit = tag_ref.peel_to_commit()?;
-            repo.set_head_detached(commit.id())?;
-            repo.checkout_head(Some(CheckoutBuilder::default().force()))?;
+            let already_on_tag = repo.head_detached().unwrap_or(false)
+                && repo.head().ok().and_then(|h| h.target()) == Some(commit.id());
+            if !already_on_tag {
+                checkout_tree_safely(&repo, commit.as_object())?;
+                repo.set_head_detached(commit.id())?;
+            }
         } else {
             return Err(git2::Error::new(
                 ErrorCode::NotFound,
@@ -642,5 +744,234 @@ mod tests {
         assert!(本地路徑.join("hans.gram").exists());
 
         assert_err!(檢出倉庫分支(&本地路徑, Some("nonexistent-branch")));
+    }
+
+    fn 提交文件(
+        repo: &git2::Repository,
+        branch_ref: &str,
+        files: &[(&str, &str)],
+        message: &str,
+        parents: &[&git2::Commit],
+    ) -> git2::Oid {
+        let workdir = repo.workdir().unwrap();
+        let mut index = repo.index().unwrap();
+        for (name, content) in files {
+            fs::write(workdir.join(name), content).unwrap();
+            index.add_path(Path::new(name)).unwrap();
+        }
+        index.write().unwrap();
+        let tree_id = index.write_tree().unwrap();
+        let tree = repo.find_tree(tree_id).unwrap();
+        let sig = git2::Signature::now("Test", "test@example.com").unwrap();
+        repo.commit(Some(branch_ref), &sig, &sig, message, &tree, parents)
+            .unwrap()
+    }
+
+    #[test]
+    fn 測試遠端強推改寫歷史_乾淨工作區自動重置() {
+        let tmp_dir = tempfile::tempdir().unwrap();
+        let 遠端路徑 = tmp_dir.path().join("upstream");
+        let 本地路徑 = tmp_dir.path().join("local");
+        fs::create_dir_all(&遠端路徑).unwrap();
+
+        let upstream = git2::Repository::init(&遠端路徑).unwrap();
+        let c1_id = 提交文件(
+            &upstream,
+            "refs/heads/main",
+            &[("default.yaml", "v1\n")],
+            "v1",
+            &[],
+        );
+        upstream.set_head("refs/heads/main").unwrap();
+        let c1 = upstream.find_commit(c1_id).unwrap();
+        let _c2_id = 提交文件(
+            &upstream,
+            "refs/heads/main",
+            &[("default.yaml", "v2\n")],
+            "v2",
+            &[&c1],
+        );
+
+        let 遠端網址 = 遠端路徑.to_str().unwrap();
+        assert_ok!(git::clone(遠端網址, &本地路徑, None));
+        assert_eq!(
+            fs::read_to_string(本地路徑.join("default.yaml")).unwrap(),
+            "v2\n"
+        );
+
+        // 1. 模擬遠端 force-push 改寫歷史: v1 -> v2_rewritten (與原 v2 分叉)
+        upstream
+            .reset(c1.as_object(), git2::ResetType::Hard, None)
+            .unwrap();
+        let c2_rewritten_id = 提交文件(
+            &upstream,
+            "refs/heads/main",
+            &[("default.yaml", "v2-rewritten\n")],
+            "v2 rewritten",
+            &[&c1],
+        );
+
+        assert_ok!(同步既存倉庫(&本地路徑, None));
+        assert_ok!(檢出倉庫分支(&本地路徑, None));
+        assert_eq!(
+            fs::read_to_string(本地路徑.join("default.yaml")).unwrap(),
+            "v2-rewritten\n"
+        );
+        let local_repo = git2::Repository::open(&本地路徑).unwrap();
+        assert_eq!(local_repo.head().unwrap().target(), Some(c2_rewritten_id));
+
+        // 2. 模擬遠端 force-push 強制回退至祖先提交 v1
+        upstream
+            .reset(c1.as_object(), git2::ResetType::Hard, None)
+            .unwrap();
+
+        assert_ok!(同步既存倉庫(&本地路徑, None));
+        assert_ok!(檢出倉庫分支(&本地路徑, None));
+        assert_eq!(
+            fs::read_to_string(本地路徑.join("default.yaml")).unwrap(),
+            "v1\n"
+        );
+        assert_eq!(local_repo.head().unwrap().target(), Some(c1_id));
+    }
+
+    #[test]
+    fn 測試髒工作區防護_拒絕覆蓋未提交修改與同名未追蹤文件() {
+        let tmp_dir = tempfile::tempdir().unwrap();
+        let 遠端路徑 = tmp_dir.path().join("upstream");
+        let 本地路徑 = tmp_dir.path().join("local");
+        fs::create_dir_all(&遠端路徑).unwrap();
+
+        let upstream = git2::Repository::init(&遠端路徑).unwrap();
+        let c1_id = 提交文件(
+            &upstream,
+            "refs/heads/main",
+            &[("default.yaml", "v1\n")],
+            "v1",
+            &[],
+        );
+        upstream.set_head("refs/heads/main").unwrap();
+        let c1 = upstream.find_commit(c1_id).unwrap();
+
+        let 遠端網址 = 遠端路徑.to_str().unwrap();
+        assert_ok!(git::clone(遠端網址, &本地路徑, None));
+
+        // 遠端新增提交 v2 並加入 extra.yaml
+        let c2_id = 提交文件(
+            &upstream,
+            "refs/heads/main",
+            &[("default.yaml", "v2\n"), ("extra.yaml", "upstream-extra\n")],
+            "v2",
+            &[&c1],
+        );
+
+        // (a) 本地修改已追蹤文件 default.yaml, 應拒絕快進並保護改動
+        fs::write(本地路徑.join("default.yaml"), "my-dirty-edit\n").unwrap();
+        assert_ok!(同步既存倉庫(&本地路徑, None));
+        assert_err!(檢出倉庫分支(&本地路徑, None));
+        assert_eq!(
+            fs::read_to_string(本地路徑.join("default.yaml")).unwrap(),
+            "my-dirty-edit\n"
+        );
+        let local_repo = git2::Repository::open(&本地路徑).unwrap();
+        assert_eq!(local_repo.head().unwrap().target(), Some(c1_id));
+
+        // 遠端進一步 force-push 改寫爲 v3, 本地依然髒時同樣必須拒絕重置
+        upstream
+            .reset(c1.as_object(), git2::ResetType::Hard, None)
+            .unwrap();
+        let c3_id = 提交文件(
+            &upstream,
+            "refs/heads/main",
+            &[("default.yaml", "v3\n"), ("extra.yaml", "upstream-extra-v3\n")],
+            "v3",
+            &[&c1],
+        );
+        assert_ne!(c2_id, c3_id);
+        assert_ok!(同步既存倉庫(&本地路徑, None));
+        assert_err!(檢出倉庫分支(&本地路徑, None));
+        assert_eq!(
+            fs::read_to_string(本地路徑.join("default.yaml")).unwrap(),
+            "my-dirty-edit\n"
+        );
+
+        // (b) 還原已追蹤文件, 但留下與遠端新增文件同名的未追蹤文件 extra.yaml, 應由 safe 檢出攔截
+        fs::write(本地路徑.join("default.yaml"), "v1\n").unwrap();
+        fs::write(本地路徑.join("extra.yaml"), "my-untracked-file\n").unwrap();
+        assert_err!(檢出倉庫分支(&本地路徑, None));
+        assert_eq!(
+            fs::read_to_string(本地路徑.join("extra.yaml")).unwrap(),
+            "my-untracked-file\n"
+        );
+        assert_eq!(local_repo.head().unwrap().target(), Some(c1_id));
+
+        // (c) 清理衝突文件後, 再次檢出應成功更新至 v3
+        fs::remove_file(本地路徑.join("extra.yaml")).unwrap();
+        assert_ok!(檢出倉庫分支(&本地路徑, None));
+        assert_eq!(
+            fs::read_to_string(本地路徑.join("default.yaml")).unwrap(),
+            "v3\n"
+        );
+        assert_eq!(
+            fs::read_to_string(本地路徑.join("extra.yaml")).unwrap(),
+            "upstream-extra-v3\n"
+        );
+        assert_eq!(local_repo.head().unwrap().target(), Some(c3_id));
+    }
+
+    #[test]
+    fn 測試本地提交防護_分叉拒絕覆蓋且領先予以保留() {
+        let tmp_dir = tempfile::tempdir().unwrap();
+        let 遠端路徑 = tmp_dir.path().join("upstream");
+        let 本地路徑 = tmp_dir.path().join("local");
+        fs::create_dir_all(&遠端路徑).unwrap();
+
+        let upstream = git2::Repository::init(&遠端路徑).unwrap();
+        let c1_id = 提交文件(
+            &upstream,
+            "refs/heads/main",
+            &[("default.yaml", "v1\n")],
+            "v1",
+            &[],
+        );
+        upstream.set_head("refs/heads/main").unwrap();
+        let c1 = upstream.find_commit(c1_id).unwrap();
+
+        let 遠端網址 = 遠端路徑.to_str().unwrap();
+        assert_ok!(git::clone(遠端網址, &本地路徑, None));
+
+        // 用家在本地倉庫自行提交改動 local_commit
+        let local_repo = git2::Repository::open(&本地路徑).unwrap();
+        let local_c1 = local_repo.find_commit(c1_id).unwrap();
+        let local_commit_id = 提交文件(
+            &local_repo,
+            "refs/heads/main",
+            &[("default.yaml", "local-commit\n")],
+            "local fix",
+            &[&local_c1],
+        );
+
+        // (a) 遠端未前進時 (本地領先), 應保留本地提交而非重置回 v1
+        assert_ok!(檢出倉庫分支(&本地路徑, None));
+        assert_eq!(local_repo.head().unwrap().target(), Some(local_commit_id));
+        assert_eq!(
+            fs::read_to_string(本地路徑.join("default.yaml")).unwrap(),
+            "local-commit\n"
+        );
+
+        // (b) 遠端推進至 v2 與本地提交分叉時, 應報錯拒絕自動覆蓋本地提交
+        let _c2_id = 提交文件(
+            &upstream,
+            "refs/heads/main",
+            &[("default.yaml", "v2\n")],
+            "v2",
+            &[&c1],
+        );
+        assert_ok!(同步既存倉庫(&本地路徑, None));
+        assert_err!(檢出倉庫分支(&本地路徑, None));
+        assert_eq!(local_repo.head().unwrap().target(), Some(local_commit_id));
+        assert_eq!(
+            fs::read_to_string(本地路徑.join("default.yaml")).unwrap(),
+            "local-commit\n"
+        );
     }
 }
