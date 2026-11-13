@@ -1,0 +1,36 @@
+# rime-cli 開發規範
+
+本倉庫遵循 R²ime 計劃的代碼與行文規範.
+
+## 語文與格式規範
+
+- **字形**: 統一使用遵循 OpenCC 用字規範的傳統漢字 (如: 爲, 衆, 文件, 默認, 構建, 數據, 軟件, 用家).
+- **標點**: 一律使用西文半角標點 (`,` `.` `:` `;` `()` `?` `!` `--`), **代碼註釋, 技術文檔不使用全角標點符號**.
+- **引述與書名**: 引述特定名詞以 `[]` 代替中文引號; 引用規範名或篇名以 `<>` 代替書名號.
+- **中文編程**: 業務領域的類型名, 函數名, 變量名, 測試名及日誌優先使用清晰精煉的中文; 標準庫, 第三方庫符號及貼近底層綁定的內部模塊沿用原有英文寫法.
+- **統一術語**:
+  - 區分 [鍵] 與 [紐]: [鍵] 指代鍵盤按鍵開關; [紐] 指代計算機中用於檢索與排序的 key (如紐-值對).
+  - [配方]: 輸入法程序及數據的分發單位.
+  - [輸入方案]: 呈現給用家的輸入法及其配置.
+  - [韻書]: 定義字詞與輸入碼的文件 (詞典).
+  - [用家]: 使用軟件的用戶.
+
+## 項目架構約定
+
+- **四場地管線** (`main.rs` 全局場地參數):
+  - `DOWNLOAD_DIR` (`--download-dir`, 默認 `pkg`): 配方包 Git 倉庫本地緩存.
+  - `SOURCE_DIR` (`--source-dir`, 默認 `src`): 編譯期源文件 (`*.yaml`, 非文檔 `*.txt`).
+  - `STAGING_DIR` (`--staging-dir`, 默認 `stage`): 運行時資產與構建整備目錄 (`build/`, `*.gram`, `rime.lua`, `opencc/`, `lua/`).
+  - `TARGET_DIR` (`--target-dir`, 默認 `target`): 最終部署目標目錄.
+- **防呆原則**: 操作 `pkg/` 下的本地 Git 倉庫時, 不得靜默覆蓋用家的未提交修改, 同名未追蹤文件或分叉的本地提交; 優先先做工作區校驗與 `CheckoutBuilder::safe()` 檢出, 再更新分支引用與 `HEAD`.
+- **日誌輸出**: 業務代碼避免隨意使用 `println!`, 統一通過 `log::debug!` / `log::info!` / `log::warn!` 輸出 (文本交互界面除外).
+
+## 構建與測試指引
+
+- **依賴環境變量** (詳見 `Makefile.toml`):
+  - macOS / Windows 編譯與測試需指定 `LIBRIME_INCLUDE_DIR="${PWD}/librime/dist/include"` 與 `LIBRIME_LIB_DIR="${PWD}/librime/dist/lib"`.
+  - macOS 需附帶 `RUSTFLAGS="-C link-arg=-Wl,-rpath,@executable_path"`; 直接運行 `./target/debug/rime` 需設置 `DYLD_FALLBACK_LIBRARY_PATH="${PWD}/librime/dist/lib"`.
+- **測試與靜態檢查**:
+  - 由於 `librime` 存在全局單例狀態, 建議以 `cargo test -- --test-threads=1` 運行單元測試以避免並發競態.
+  - 提交前應確保 `cargo clippy --all-targets -- -D warnings` 無警告通過.
+- **跨平台 CI**: 修改 `Cargo.toml` 依賴與特性時, 須同時兼顧 `ubuntu-latest`, `macos-latest` 與 `windows-latest` (MSVC `+crt-static`) 三平台構建與打包.
