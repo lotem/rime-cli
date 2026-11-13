@@ -89,6 +89,34 @@ mod git {
     use indicatif::{ProgressBar, ProgressStyle};
     use std::cell::RefCell;
     use std::path::{Path, PathBuf};
+    use std::sync::Once;
+
+    /// 以 libcurl 註冊 HTTP/HTTPS 傳輸後端 (支持 Happy Eyeballs 雙棧快速回退),
+    /// 避免 libgit2 內置 socket 在 IPv6 不可達時長時間阻塞等待系統 TCP 超時.
+    fn ensure_curl_transport(proxy: Option<&str>) -> Result<(), git2::Error> {
+        static INIT: Once = Once::new();
+        if INIT.is_completed() {
+            return Ok(());
+        }
+        let mut easy = curl::easy::Easy::new();
+        if let Some(proxy_url) = proxy {
+            easy.proxy(proxy_url).map_err(|e| {
+                git2::Error::new(
+                    ErrorCode::GenericError,
+                    ErrorClass::Net,
+                    format!("無效的代理服務器地址 {}: {}", proxy_url, e),
+                )
+            })?;
+        }
+        INIT.call_once(move || {
+            // SAFETY: 在首次發起 git2 網絡傳輸前統一初始化一次;
+            // git2_curl::register 內部亦以 Once 保護, 不會重複註冊.
+            unsafe {
+                git2_curl::register(easy);
+            }
+        });
+        Ok(())
+    }
 
     fn update_progress_bar(state: &mut State) {
         if let Some(progress) = &state.progress {
@@ -191,10 +219,11 @@ mod git {
     }
 
     pub fn clone(url: &str, path: &Path, proxy: Option<&str>) -> Result<(), git2::Error> {
+        ensure_curl_transport(proxy)?;
         let (pb, fo, co) = create_pbar_and_opts(proxy);
         let mut builder = RepoBuilder::new();
         builder.fetch_options(fo).with_checkout(co);
-        // 完整拉取所有遠端分支 (+refs/heads/*:refs/remotes/origin/*)，
+        // 完整拉取所有遠端分支 (+refs/heads/*:refs/remotes/origin/*),
         // 並由 libgit2 自動根據遠端 HEAD 建立 refs/remotes/origin/HEAD 指向遠端默認分支
         builder.clone(url, path)?;
         pb.finish();
@@ -323,10 +352,11 @@ mod git {
         remote_name: &str,
         proxy: Option<&str>,
     ) -> Result<(), git2::Error> {
+        ensure_curl_transport(proxy)?;
         let repo = Repository::open(repo_path)?;
         let mut remote = repo.find_remote(remote_name)?;
-        // 傳入空切片 &[] 以使用 origin 配置的默認 refspec (+refs/heads/*:refs/remotes/origin/*)，
-        // 一次拉取所有既有遠端分支的更新以及遠端後來新增的分支。
+        // 傳入空切片 &[] 以使用 origin 配置的默認 refspec (+refs/heads/*:refs/remotes/origin/*),
+        // 一次拉取所有既有遠端分支的更新以及遠端後來新增的分支.
         do_fetch(&[], &mut remote, proxy)?;
         Ok(())
     }
@@ -342,7 +372,7 @@ mod git {
             }
         }
 
-        // 2. 若倉庫配置了 remote.origin.gh-resolved 或 branch.<name>.remote，或檢查 origin 下唯一的默認分支
+        // 2. 若倉庫配置了 remote.origin.gh-resolved 或 branch.<name>.remote, 或檢查 origin 下唯一的默認分支
         for candidate in ["main", "master"] {
             if repo
                 .find_reference(&format!("refs/remotes/origin/{}", candidate))
@@ -352,7 +382,7 @@ mod git {
             }
         }
 
-        // 3. 本地初始化倉庫（無遠端 origin 時）檢查本地配置或本地分支
+        // 3. 本地初始化倉庫 (無遠端 origin 時) 檢查本地配置或本地分支
         if let Ok(cfg) = repo.config() {
             if let Ok(default_branch) = cfg.get_string("init.defaultBranch") {
                 if repo
@@ -394,7 +424,7 @@ mod git {
         let local_ref = format!("refs/heads/{}", target_branch);
         let remote_ref = format!("refs/remotes/origin/{}", target_branch);
 
-        // 若遠端跟蹤分支存在（包含新克隆或剛 pull 拉取的新增分支），同步並快進本地分支
+        // 若遠端跟蹤分支存在 (包含新克隆或剛 pull 拉取的新增分支), 同步並快進本地分支
         if let Ok(remote_reference) = repo.find_reference(&remote_ref) {
             let fetch_commit = repo.reference_to_annotated_commit(&remote_reference)?;
             if repo.find_reference(&local_ref).is_ok() {
@@ -422,7 +452,7 @@ mod git {
                 repo.checkout_head(Some(CheckoutBuilder::default().force()))?;
             }
         } else if repo.find_reference(&local_ref).is_ok() {
-            // 無遠端跟蹤分支但存在本地分支（例如本地測試倉庫）
+            // 無遠端跟蹤分支但存在本地分支 (例如本地測試倉庫)
             repo.set_head(&local_ref)?;
             repo.checkout_head(Some(CheckoutBuilder::default().force()))?;
         } else if let Ok(tag_ref) = repo.find_reference(&format!("refs/tags/{}", target_branch)) {
@@ -488,7 +518,7 @@ mod tests {
         let 本地路徑 = tmp_dir.path().join("local");
         fs::create_dir_all(&遠端路徑).unwrap();
 
-        // 1. 建立模擬遠端倉庫，將默認分支設爲 "plum"（非 master），並同時建立 "hant" 分支
+        // 1. 建立模擬遠端倉庫, 將默認分支設爲 "plum" (非 master), 並同時建立 "hant" 分支
         let upstream = git2::Repository::init(&遠端路徑).unwrap();
         let sig = git2::Signature::now("Test", "test@example.com").unwrap();
 
@@ -526,13 +556,13 @@ mod tests {
         // 將遠端 HEAD 設回配置的默認分支 refs/heads/plum
         upstream.set_head("refs/heads/plum").unwrap();
 
-        // 2. 單次 clone，驗證同時拉取了所有分支並保留了遠端默認分支信息
+        // 2. 單次 clone, 驗證同時拉取了所有分支並保留了遠端默認分支信息
         let 遠端網址 = 遠端路徑.to_str().unwrap();
         assert_ok!(git::clone(遠端網址, &本地路徑, None));
         assert_ok!(檢出倉庫分支(&本地路徑, Some("hant")));
         assert!(本地路徑.join("hant.gram").exists());
 
-        // 未指定 @ 分支時，應自動檢出遠端配置的默認分支 "plum"
+        // 未指定 @ 分支時, 應自動檢出遠端配置的默認分支 "plum"
         assert_ok!(檢出倉庫分支(&本地路徑, None));
         assert_eq!(
             fs::read_to_string(本地路徑.join("default.yaml")).unwrap(),
@@ -540,7 +570,7 @@ mod tests {
         );
         assert!(!本地路徑.join("hant.gram").exists());
 
-        // 3. 在遠端更新默認分支 "plum"，並新增一個此前不存在的 "hans" 分支
+        // 3. 在遠端更新默認分支 "plum", 並新增一個此前不存在的 "hans" 分支
         upstream
             .checkout_head(Some(git2::build::CheckoutBuilder::default().force()))
             .unwrap();
@@ -582,7 +612,7 @@ mod tests {
             .unwrap();
         upstream.set_head("refs/heads/plum").unwrap();
 
-        // 4. 執行單次同步既存倉庫 (git::pull)，驗證：
+        // 4. 執行單次同步既存倉庫 (git::pull), 驗證:
         //    (a) 默認分支 "plum" 快進至 v2
         //    (b) 遠端後來新增的 "hans" 分支成功拉取並可檢出
         //    (c) 不存在的分支返回錯誤
