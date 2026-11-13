@@ -1,4 +1,6 @@
 use std::fs;
+use std::fs::File;
+use std::io::{BufReader, Read};
 use std::path::Path;
 
 use anyhow::{bail, Context};
@@ -7,13 +9,24 @@ use crate::download::檢出倉庫分支;
 use crate::package::配方包;
 use crate::recipe::配方名片;
 
+#[derive(Clone, Default)]
+pub(crate) struct 安裝統計 {
+    pub 更新文件數: usize,
+}
+
+impl std::ops::AddAssign for 安裝統計 {
+    fn add_assign(&mut self, rhs: Self) {
+        self.更新文件數 += rhs.更新文件數;
+    }
+}
+
 /// 安裝單個目標配方（將編譯期源碼複製至 SOURCE_DIR，將運行時資源複製至 STAGING_DIR）
 pub fn 安裝配方(
     配方: &配方名片,
     下載場地: &Path,
     源碼場地: &Path,
     整備場地: &Path,
-) -> anyhow::Result<()> {
+) -> anyhow::Result<安裝統計> {
     log::debug!(
         "安裝配方: {配方}, 下載場地: {}, 源碼場地: {}, 整備場地: {}",
         下載場地.display(),
@@ -36,11 +49,13 @@ pub fn 安裝配方(
     // 若本地倉庫爲 Git 倉庫，確保檢出配方所指定的分支
     檢出倉庫分支(&本地倉庫, 包.倉庫分支())?;
 
+    let mut 統計 = 安裝統計::default();
+
     for 條目結果 in fs::read_dir(&本地倉庫)
         .with_context(|| format!("無法讀取配方包目錄: {}", 本地倉庫.display()))?
     {
         let 條目 = 條目結果?;
-        let 路徑 = 條目.path();
+        let 源路徑 = 條目.path();
         let 文件名 = match 條目.file_name().into_string() {
             Ok(name) => name,
             Err(_) => continue,
@@ -55,28 +70,81 @@ pub fn 安裝配方(
         if 文件類型.is_dir() {
             if 是運行時資源目錄(&文件名) {
                 let 目標子目錄 = 整備場地.join(&文件名);
-                遞歸複製目錄(&路徑, &目標子目錄)?;
+                統計 += 遞歸複製目錄(&源路徑, &目標子目錄)?;
             }
         } else if 文件類型.is_file() {
             if 是編譯期源文件(&文件名) {
                 fs::create_dir_all(源碼場地)?;
-                let 目標文件 = 源碼場地.join(&文件名);
-                log::info!("安裝源文件: {} -> {}", 路徑.display(), 目標文件.display());
-                fs::copy(&路徑, &目標文件)?;
+                let 目標路徑 = 源碼場地.join(&文件名);
+                log::info!("安裝源文件: {} -> {}", 源路徑.display(), 目標路徑.display());
+                統計 += 按需複製文件(&源路徑, &目標路徑)?;
             } else if 是運行時資源文件(&文件名) {
                 fs::create_dir_all(整備場地)?;
-                let 目標文件 = 整備場地.join(&文件名);
+                let 目標路徑 = 整備場地.join(&文件名);
                 log::info!(
                     "安裝運行時資源: {} -> {}",
-                    路徑.display(),
-                    目標文件.display()
+                    源路徑.display(),
+                    目標路徑.display()
                 );
-                fs::copy(&路徑, &目標文件)?;
+                統計 += 按需複製文件(&源路徑, &目標路徑)?;
             }
         }
     }
 
-    Ok(())
+    Ok(統計)
+}
+
+pub(crate) fn 按需複製文件(
+    源路徑: &Path, 目標路徑: &Path
+) -> anyhow::Result<安裝統計> {
+    if !目標路徑.exists() {
+        if let Some(父目錄) = 目標路徑.parent() {
+            fs::create_dir_all(父目錄)?;
+        }
+        fs::copy(源路徑, 目標路徑)?;
+        Ok(安裝統計 { 更新文件數: 1 })
+    } else if !文件內容相同(源路徑, 目標路徑)? {
+        log::info!(
+            "覆寫既存文件: {} -> {}",
+            源路徑.display(),
+            目標路徑.display()
+        );
+        fs::copy(源路徑, 目標路徑)?;
+        Ok(安裝統計 { 更新文件數: 1 })
+    } else {
+        Ok(安裝統計::default())
+    }
+}
+
+// 對比 `源路徑` 與 `目標路徑` 指向的文件是否大小一致且逐字節比對一致.
+fn 文件內容相同(源路徑: &Path, 目標路徑: &Path) -> anyhow::Result<bool> {
+    let 源文件元數據 = fs::metadata(源路徑)?;
+    let 目標文件元數據 = match fs::metadata(目標路徑) {
+        Ok(m) => m,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(false),
+        Err(e) => return Err(e.into()),
+    };
+
+    // 快速比對: 文件大小不同可知文件內容不同
+    if 源文件元數據.len() != 目標文件元數據.len() {
+        return Ok(false);
+    }
+
+    // 已驗證文件長度相同, 每 8K 字節逐截比對內容
+    let mut 讀源文件 = BufReader::new(File::open(源路徑)?);
+    let mut 讀目標文件 = BufReader::new(File::open(目標路徑)?);
+    let mut 源緩衝 = [0u8; 8192];
+    let mut 目標緩衝 = [0u8; 8192];
+    loop {
+        let 讀出字節數 = 讀源文件.read(&mut 源緩衝)?;
+        if 讀出字節數 == 0 {
+            return Ok(true);
+        }
+        讀目標文件.read_exact(&mut 目標緩衝[..讀出字節數])?;
+        if 源緩衝[..讀出字節數] != 目標緩衝[..讀出字節數] {
+            return Ok(false);
+        }
+    }
 }
 
 fn 是編譯期源文件(文件名: &str) -> bool {
@@ -105,20 +173,23 @@ fn 是運行時資源目錄(目錄名: &str) -> bool {
     目錄名 == "opencc" || 目錄名 == "lua"
 }
 
-pub(crate) fn 遞歸複製目錄(源目錄: &Path, 目標目錄: &Path) -> anyhow::Result<()> {
+pub(crate) fn 遞歸複製目錄(
+    源目錄: &Path, 目標目錄: &Path
+) -> anyhow::Result<安裝統計> {
     fs::create_dir_all(目標目錄)?;
+    let mut 統計 = 安裝統計::default();
     for 條目結果 in fs::read_dir(源目錄)? {
         let 條目 = 條目結果?;
         let 源路徑 = 條目.path();
         let 目標路徑 = 目標目錄.join(條目.file_name());
         let 文件類型 = 條目.file_type()?;
         if 文件類型.is_dir() {
-            遞歸複製目錄(&源路徑, &目標路徑)?;
+            統計 += 遞歸複製目錄(&源路徑, &目標路徑)?;
         } else if 文件類型.is_file() {
-            fs::copy(&源路徑, &目標路徑)?;
+            統計 += 按需複製文件(&源路徑, &目標路徑)?;
         }
     }
-    Ok(())
+    Ok(統計)
 }
 
 #[cfg(test)]

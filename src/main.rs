@@ -11,6 +11,7 @@ mod rime_levers;
 
 use deploy::部署輸入法固件;
 use download::{下載參數, 下載配方包};
+use install::安裝統計;
 use install::安裝配方;
 use recipe::配方名片;
 use rime_levers::{
@@ -171,8 +172,18 @@ fn main() -> anyhow::Result<()> {
             if !不下載 {
                 下載配方包(&衆配方, &場地.下載場地, &下載參數)?;
             }
+            let mut 統計 = 安裝統計::default();
             for 配方 in &衆配方 {
-                安裝配方(配方, &場地.下載場地, &場地.源碼場地, &場地.整備場地)?;
+                統計 += 安裝配方(配方, &場地.下載場地, &場地.源碼場地, &場地.整備場地)?;
+            }
+            if 統計.更新文件數 == 0 {
+                log::info!("未動任何文件");
+            } else {
+                log::info!(
+                    "已安裝 {} 份配方，共更新 {} 卷文件",
+                    衆配方.len(),
+                    統計.更新文件數
+                );
             }
         }
         子命令::Patch { config, key, value } => {
