@@ -49,6 +49,8 @@ pub fn 下載配方包(
         for 包 in &一組配方包 {
             檢出倉庫分支(&本地倉庫, 包.倉庫分支())?;
         }
+        // 注意: 約定分支之間無子模塊差異. 切換分支不會自動更新子模塊.
+        更新子模塊(&本地倉庫, 代理)?;
     }
     Ok(())
 }
@@ -76,7 +78,12 @@ fn 搬運倉庫(包: &配方包, 本地路徑: &Path, 代理: Option<&str>) -> a
 
 fn 同步既存倉庫(本地路徑: &Path, 代理: Option<&str>) -> anyhow::Result<()> {
     const 遠端代號: &str = "origin";
-    git::pull(本地路徑, 遠端代號, 代理)?;
+    git::fetch(本地路徑, 遠端代號, 代理)?;
+    Ok(())
+}
+
+fn 更新子模塊(倉庫路徑: &Path, 代理: Option<&str>) -> anyhow::Result<()> {
+    git::update_submodules(倉庫路徑, 代理)?;
     Ok(())
 }
 
@@ -85,6 +92,7 @@ mod git {
     use git2::{
         AnnotatedCommit, AutotagOption, ErrorClass, ErrorCode, FetchOptions, Oid, Progress,
         ProxyOptions, Reference, Remote, RemoteCallbacks, Repository, ResetType, StatusOptions,
+        SubmoduleUpdateOptions,
     };
     use indicatif::{ProgressBar, ProgressStyle};
     use std::cell::RefCell;
@@ -449,7 +457,7 @@ mod git {
         Ok(())
     }
 
-    pub fn pull(
+    pub fn fetch(
         repo_path: &Path,
         remote_name: &str,
         proxy: Option<&str>,
@@ -599,6 +607,38 @@ mod git {
 
         Ok(())
     }
+
+    pub fn update_submodules(repo_path: &Path, proxy: Option<&str>) -> Result<(), git2::Error> {
+        ensure_curl_transport(proxy)?;
+        let repo = Repository::open(repo_path)?;
+        recurse_submodules(&repo, proxy)
+    }
+
+    /// 遞歸轉進嵌套的子模塊 (`--recurse-submodules`)
+    fn recurse_submodules(repo: &Repository, proxy: Option<&str>) -> Result<(), git2::Error> {
+        for mut sm in repo.submodules()? {
+            let name = sm.name().unwrap_or("<unnamed>").to_string();
+            log::info!("更新子模塊: {}", name);
+
+            let (pb, fo, co) = create_pbar_and_opts(&format!("正在更新子模塊 {}", name), proxy);
+            let mut opts = SubmoduleUpdateOptions::new();
+            opts.fetch(fo).checkout(co);
+
+            // 防範子模塊網址變更
+            if sm.url().is_some() {
+                sm.sync()?;
+            }
+
+            // `init = true` 等價於 `git submodule update --init`
+            sm.update(true, Some(&mut opts))?;
+            pb.finish_and_clear();
+
+            if let Ok(sub_repo) = sm.open() {
+                recurse_submodules(&sub_repo, proxy)?;
+            }
+        }
+        Ok(())
+    }
 }
 
 #[cfg(test)]
@@ -728,7 +768,7 @@ mod tests {
             .unwrap();
         upstream.set_head("refs/heads/plum").unwrap();
 
-        // 4. 執行單次同步既存倉庫 (git::pull), 驗證:
+        // 4. 執行單次同步既存倉庫 (git::fetch), 驗證:
         //    (a) 默認分支 "plum" 快進至 v2
         //    (b) 遠端後來新增的 "hans" 分支成功拉取並可檢出
         //    (c) 不存在的分支返回錯誤
@@ -882,7 +922,10 @@ mod tests {
         let c3_id = 提交文件(
             &upstream,
             "refs/heads/main",
-            &[("default.yaml", "v3\n"), ("extra.yaml", "upstream-extra-v3\n")],
+            &[
+                ("default.yaml", "v3\n"),
+                ("extra.yaml", "upstream-extra-v3\n"),
+            ],
             "v3",
             &[&c1],
         );
@@ -972,6 +1015,227 @@ mod tests {
         assert_eq!(
             fs::read_to_string(本地路徑.join("default.yaml")).unwrap(),
             "local-commit\n"
+        );
+    }
+
+    /// 爲上游倉庫註冊並提交一個指向本地路徑的子模塊, 返回新提交的 Oid
+    fn 添加並提交子模塊(
+        parent: &git2::Repository,
+        branch_ref: &str,
+        sub_url: &str,
+        sub_path: &str,
+        message: &str,
+    ) -> git2::Oid {
+        let mut sm = parent
+            .submodule(sub_url, Path::new(sub_path), true)
+            .unwrap();
+        sm.clone(None).unwrap();
+        sm.add_to_index(true).unwrap();
+        sm.add_finalize().unwrap();
+
+        let parent_commit = parent.head().unwrap().peel_to_commit().unwrap();
+        let mut index = parent.index().unwrap();
+        let tree_id = index.write_tree().unwrap();
+        let tree = parent.find_tree(tree_id).unwrap();
+        let sig = git2::Signature::now("Test", "test@example.com").unwrap();
+        parent
+            .commit(
+                Some(branch_ref),
+                &sig,
+                &sig,
+                message,
+                &tree,
+                &[&parent_commit],
+            )
+            .unwrap()
+    }
+
+    /// 將上游倉庫內既有子模塊推進至其遠端最新提交, 並於父倉庫提交新的 gitlink
+    fn 推進並提交子模塊(
+        parent: &git2::Repository,
+        branch_ref: &str,
+        sub_name: &str,
+        target_oid: git2::Oid,
+        message: &str,
+    ) -> git2::Oid {
+        let mut sm = parent.find_submodule(sub_name).unwrap();
+        {
+            let sub_repo = sm.open().unwrap();
+            let mut remote = sub_repo.find_remote("origin").unwrap();
+            remote.fetch(&[] as &[&str], None, None).unwrap();
+            let target_obj = sub_repo.find_object(target_oid, None).unwrap();
+            sub_repo
+                .reset(&target_obj, git2::ResetType::Hard, None)
+                .unwrap();
+        }
+        sm.add_to_index(true).unwrap();
+
+        let parent_commit = parent.head().unwrap().peel_to_commit().unwrap();
+        let mut index = parent.index().unwrap();
+        let tree_id = index.write_tree().unwrap();
+        let tree = parent.find_tree(tree_id).unwrap();
+        let sig = git2::Signature::now("Test", "test@example.com").unwrap();
+        parent
+            .commit(
+                Some(branch_ref),
+                &sig,
+                &sig,
+                message,
+                &tree,
+                &[&parent_commit],
+            )
+            .unwrap()
+    }
+
+    #[test]
+    fn 測試遞歸更新子模塊_首次克隆與上游推進及髒工作區防護() {
+        let tmp_dir = tempfile::tempdir().unwrap();
+        let 孫倉路徑 = tmp_dir.path().join("grandchild");
+        let 子倉路徑 = tmp_dir.path().join("child");
+        let 父倉路徑 = tmp_dir.path().join("parent");
+        let 本地路徑 = tmp_dir.path().join("local");
+        fs::create_dir_all(&孫倉路徑).unwrap();
+        fs::create_dir_all(&子倉路徑).unwrap();
+        fs::create_dir_all(&父倉路徑).unwrap();
+
+        // 1. 建立三層嵌套上游倉庫: parent -> sub_child (child) -> sub_nested (grandchild)
+        let grandchild = git2::Repository::init(&孫倉路徑).unwrap();
+        let gc_v1_id = 提交文件(
+            &grandchild,
+            "refs/heads/main",
+            &[("nested.yaml", "grandchild-v1\n")],
+            "grandchild v1",
+            &[],
+        );
+        grandchild.set_head("refs/heads/main").unwrap();
+
+        let child = git2::Repository::init(&子倉路徑).unwrap();
+        提交文件(
+            &child,
+            "refs/heads/main",
+            &[("child.yaml", "child-v1\n")],
+            "child v1",
+            &[],
+        );
+        child.set_head("refs/heads/main").unwrap();
+        添加並提交子模塊(
+            &child,
+            "refs/heads/main",
+            孫倉路徑.to_str().unwrap(),
+            "sub_nested",
+            "add sub_nested",
+        );
+
+        let parent = git2::Repository::init(&父倉路徑).unwrap();
+        提交文件(
+            &parent,
+            "refs/heads/main",
+            &[("parent.yaml", "parent-v1\n")],
+            "parent v1",
+            &[],
+        );
+        parent.set_head("refs/heads/main").unwrap();
+        添加並提交子模塊(
+            &parent,
+            "refs/heads/main",
+            子倉路徑.to_str().unwrap(),
+            "sub_child",
+            "add sub_child",
+        );
+
+        // 2. 首次克隆並檢出, 執行遞歸子模塊更新, 驗證兩層子模塊均初始化並檢出到位
+        assert_ok!(git::clone(父倉路徑.to_str().unwrap(), &本地路徑, None));
+        assert_ok!(檢出倉庫分支(&本地路徑, None));
+        assert_ok!(更新子模塊(&本地路徑, None));
+
+        assert_eq!(
+            fs::read_to_string(本地路徑.join("parent.yaml")).unwrap(),
+            "parent-v1\n"
+        );
+        assert_eq!(
+            fs::read_to_string(本地路徑.join("sub_child/child.yaml")).unwrap(),
+            "child-v1\n"
+        );
+        assert_eq!(
+            fs::read_to_string(本地路徑.join("sub_child/sub_nested/nested.yaml")).unwrap(),
+            "grandchild-v1\n"
+        );
+
+        // 3. 上游推進孫倉至 v2, 子倉跟進孫倉並更新 child.yaml, 父倉跟進子倉
+        let gc_v1 = grandchild.find_commit(gc_v1_id).unwrap();
+        let gc_v2_id = 提交文件(
+            &grandchild,
+            "refs/heads/main",
+            &[("nested.yaml", "grandchild-v2\n")],
+            "grandchild v2",
+            &[&gc_v1],
+        );
+
+        let child_head = child.head().unwrap().peel_to_commit().unwrap();
+        提交文件(
+            &child,
+            "refs/heads/main",
+            &[("child.yaml", "child-v2\n")],
+            "child v2",
+            &[&child_head],
+        );
+        let child_v2_id = 推進並提交子模塊(
+            &child,
+            "refs/heads/main",
+            "sub_nested",
+            gc_v2_id,
+            "bump sub_nested to v2",
+        );
+        推進並提交子模塊(
+            &parent,
+            "refs/heads/main",
+            "sub_child",
+            child_v2_id,
+            "bump sub_child to v2",
+        );
+
+        // 4. 完整執行拉取 -> 檢出 -> 更新子模塊, 驗證兩層子模塊均平滑推進至 v2
+        assert_ok!(同步既存倉庫(&本地路徑, None));
+        assert_ok!(檢出倉庫分支(&本地路徑, None));
+        assert_ok!(更新子模塊(&本地路徑, None));
+
+        assert_eq!(
+            fs::read_to_string(本地路徑.join("sub_child/child.yaml")).unwrap(),
+            "child-v2\n"
+        );
+        assert_eq!(
+            fs::read_to_string(本地路徑.join("sub_child/sub_nested/nested.yaml")).unwrap(),
+            "grandchild-v2\n"
+        );
+
+        // 5. 冪等性驗證: 再次同步與更新不報錯, 確認工作區保持乾淨
+        assert_ok!(同步既存倉庫(&本地路徑, None));
+        assert_ok!(檢出倉庫分支(&本地路徑, None));
+        assert_ok!(更新子模塊(&本地路徑, None));
+
+        // 6. 髒子模塊防護: 上游推進子倉至 v3, 本地修改子模塊文件應被攔截而不覆蓋
+        let child_v2 = child.find_commit(child_v2_id).unwrap();
+        let child_v3_id = 提交文件(
+            &child,
+            "refs/heads/main",
+            &[("child.yaml", "child-v3\n")],
+            "child v3",
+            &[&child_v2],
+        );
+        推進並提交子模塊(
+            &parent,
+            "refs/heads/main",
+            "sub_child",
+            child_v3_id,
+            "bump sub_child to v3",
+        );
+
+        fs::write(本地路徑.join("sub_child/child.yaml"), "dirty-sub-edit\n").unwrap();
+        assert_ok!(同步既存倉庫(&本地路徑, None));
+        assert_err!(檢出倉庫分支(&本地路徑, None));
+        assert_eq!(
+            fs::read_to_string(本地路徑.join("sub_child/child.yaml")).unwrap(),
+            "dirty-sub-edit\n"
         );
     }
 }
