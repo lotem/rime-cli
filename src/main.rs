@@ -64,6 +64,17 @@ pub struct 場地參數 {
 struct 命令行參數 {
     #[structopt(flatten)]
     場地: 場地參數,
+    /// 靜默模式, 僅輸出錯誤日誌
+    #[structopt(short = "q", long = "quiet", global = true)]
+    靜默: bool,
+    /// 顯示詳細調試日誌 (可重複使用 -vv 啓用全量調試日誌)
+    #[structopt(
+        short = "v",
+        long = "verbose",
+        parse(from_occurrences),
+        global = true
+    )]
+    詳細: u8,
     #[structopt(subcommand)]
     命令: 子命令,
 }
@@ -128,10 +139,33 @@ enum 子命令 {
     },
 }
 
-fn main() -> anyhow::Result<()> {
-    env_logger::init();
+fn 初始化日誌(靜默: bool, 詳細: u8) {
+    let 默認過濾 = if 靜默 {
+        "error"
+    } else {
+        match 詳細 {
+            0 => "warn,rime=info",
+            1 => "warn,rime=debug",
+            _ => "debug",
+        }
+    };
+    let mut builder = env_logger::Builder::from_env(
+        env_logger::Env::default().default_filter_or(默認過濾),
+    );
+    // 默認模式省略時間戳與模塊路徑, 保持命令行輸出簡潔;
+    // 啓用 -v 或自定義 RUST_LOG 時保留完整日誌元數據便於排查.
+    if 詳細 == 0 && std::env::var_os("RUST_LOG").is_none() {
+        builder.format_timestamp(None).format_target(false);
+    }
+    builder.init();
+}
 
+fn main() -> anyhow::Result<()> {
     let 參數 = 命令行參數::from_args();
+    if 參數.靜默 && 參數.詳細 > 0 {
+        anyhow::bail!("--quiet 與 --verbose 不能同時使用");
+    }
+    初始化日誌(參數.靜默, 參數.詳細);
     log::debug!("參數: {:?}", 參數);
     let 場地 = &參數.場地;
 
@@ -180,7 +214,7 @@ fn main() -> anyhow::Result<()> {
                 log::info!("未動任何文件");
             } else {
                 log::info!(
-                    "已安裝 {} 份配方，共更新 {} 卷文件",
+                    "已安裝 {} 份配方, 共更新 {} 卷文件",
                     衆配方.len(),
                     統計.更新文件數
                 );

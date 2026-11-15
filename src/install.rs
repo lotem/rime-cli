@@ -76,16 +76,10 @@ pub fn 安裝配方(
             if 是編譯期源文件(&文件名) {
                 fs::create_dir_all(源碼場地)?;
                 let 目標路徑 = 源碼場地.join(&文件名);
-                log::info!("安裝源文件: {} -> {}", 源路徑.display(), 目標路徑.display());
                 統計 += 按需複製文件(&源路徑, &目標路徑)?;
             } else if 是運行時資源文件(&文件名) {
                 fs::create_dir_all(整備場地)?;
                 let 目標路徑 = 整備場地.join(&文件名);
-                log::info!(
-                    "安裝運行時資源: {} -> {}",
-                    源路徑.display(),
-                    目標路徑.display()
-                );
                 統計 += 按需複製文件(&源路徑, &目標路徑)?;
             }
         }
@@ -101,6 +95,7 @@ pub(crate) fn 按需複製文件(
         if let Some(父目錄) = 目標路徑.parent() {
             fs::create_dir_all(父目錄)?;
         }
+        log::info!("新增文件: {} -> {}", 源路徑.display(), 目標路徑.display());
         fs::copy(源路徑, 目標路徑)?;
         Ok(安裝統計 { 更新文件數: 1 })
     } else if !文件內容相同(源路徑, 目標路徑)? {
@@ -112,6 +107,7 @@ pub(crate) fn 按需複製文件(
         fs::copy(源路徑, 目標路徑)?;
         Ok(安裝統計 { 更新文件數: 1 })
     } else {
+        log::debug!("跳過未變動文件: {}", 目標路徑.display());
         Ok(安裝統計::default())
     }
 }
