@@ -8,7 +8,7 @@ use std::path::{Path, PathBuf};
 
 use crate::{展開家目錄, 工作場地};
 
-const 內置目錄原文: &str = include_str!("default_catalog.toml");
+const 內置名錄原文: &str = include_str!("default_catalog.toml");
 
 lazy_static! {
     /// 僅匹配單純標識符佔位符 `{param}`, 不干擾 YAML 行內映射 `{k: v}`
@@ -49,16 +49,16 @@ pub fn 是本地路徑引用(文本: &str) -> bool {
 /// 解析後的配方引用 (`[repo]:<name>` 統一語法)
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum 配方引用 {
-    /// 僅查當前生效目錄或本地配方文件 `<name>.recipe.toml` (如 `:preset`, `:extra`, `:customize`)
-    目錄配方(String),
-    /// 指定倉庫或本地目錄內的命名子配方/目錄條目 (如 `rime/plum:extra`, `emoji:customize`, `.:extra`, `../plum:extra`)
+    /// 僅查當前生效名錄或本地配方文件 `<name>.recipe.toml` (如 `:preset`, `:extra`, `:customize`)
+    名錄配方(String),
+    /// 指定倉庫或本地目錄內的命名子配方/名錄條目 (如 `rime/plum:extra`, `emoji:customize`, `.:extra`, `../plum:extra`)
     倉庫子配方 { 倉庫: String, 名稱: String },
     /// 普通配方簡寫, 完整配方名片或本地路徑 (如 `prelude`, `lotem/rime-octagram-data@hant`, `.`, `./my-pkg`)
     名稱或倉庫(String),
 }
 
 impl 配方引用 {
-    /// 解析 `[repo]:<name>`, 目錄簡寫, 本地路徑或完整配方名片
+    /// 解析 `[repo]:<name>`, 名錄簡寫, 本地路徑或完整配方名片
     pub fn 解析(原始: &str) -> anyhow::Result<Self> {
         let 文本 = 原始.trim();
         if 文本.is_empty() {
@@ -83,7 +83,7 @@ impl 配方引用 {
                 );
             }
             if 倉庫.is_empty() {
-                Ok(Self::目錄配方(名稱.to_string()))
+                Ok(Self::名錄配方(名稱.to_string()))
             } else {
                 Ok(Self::倉庫子配方 {
                     倉庫: 倉庫.to_string(),
@@ -224,6 +224,9 @@ pub struct 配方元數據 {
     /// 預留: 可選的預處理腳本路徑
     #[serde(default)]
     pub build: Option<String>,
+    /// 詞法作用域名錄列表 (僅在本配方展開依賴與步驟時生效)
+    #[serde(default)]
+    pub catalogs: Vec<String>,
     /// 傳遞依賴列表 (支持簡稱, owner/repo@branch 與 `{param}` 佔位符)
     #[serde(default)]
     pub dependencies: Vec<String>,
@@ -306,16 +309,18 @@ impl 配方說明 {
     }
 }
 
-/// 配方目錄中的單條配方條目
+/// 配方名錄中的單條配方條目
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
-pub struct 目錄配方項 {
+pub struct 名錄配方項 {
     #[serde(default)]
     pub name: Option<String>,
     #[serde(default)]
     pub description: Option<String>,
     #[serde(default)]
     pub source: Option<String>,
+    #[serde(default)]
+    pub catalogs: Vec<String>,
     #[serde(default)]
     pub dependencies: Vec<String>,
     #[serde(default)]
@@ -326,8 +331,8 @@ pub struct 目錄配方項 {
     pub steps: Vec<處方步驟>,
 }
 
-impl 目錄配方項 {
-    /// 將目錄條目轉換爲統一的 `配方說明` 結構
+impl 名錄配方項 {
+    /// 將名錄條目轉換爲統一的 `配方說明` 結構
     pub fn 轉爲配方說明(&self, id: &str) -> 配方說明 {
         配方說明 {
             recipe: 配方元數據 {
@@ -336,6 +341,7 @@ impl 目錄配方項 {
                 description: self.description.clone(),
                 source: self.source.clone(),
                 build: None,
+                catalogs: self.catalogs.clone(),
                 dependencies: self.dependencies.clone(),
                 steps: Vec::new(),
             },
@@ -346,18 +352,18 @@ impl 目錄配方項 {
     }
 }
 
-/// 配方目錄 (`catalog.toml`), 提供元配方集合 (`:preset` 等), 別名查表與存量倉庫兜底依賴
+/// 配方名錄 (`catalog.toml`), 提供元配方集合 (`:preset` 等), 別名查表與存量倉庫兜底依賴
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
-pub struct 配方目錄 {
+pub struct 配方名錄 {
     #[serde(default)]
-    pub recipes: BTreeMap<String, 目錄配方項>,
+    pub recipes: BTreeMap<String, 名錄配方項>,
 }
 
-impl 配方目錄 {
-    /// 加載內置的默認配方目錄快照
+impl 配方名錄 {
+    /// 加載內置的默認配方名錄快照
     pub fn 內置默認() -> Self {
-        Self::從文本解析(內置目錄原文).expect("內置 default_catalog.toml 格式有效")
+        Self::從文本解析(內置名錄原文).expect("內置 default_catalog.toml 格式有效")
     }
 
     pub fn 從文本解析(原文: &str) -> anyhow::Result<Self> {
@@ -366,13 +372,13 @@ impl 配方目錄 {
 
     pub fn 從文件讀取(路徑: &Path) -> anyhow::Result<Self> {
         let 原文 = fs::read_to_string(路徑)
-            .with_context(|| format!("無法讀取配方目錄文件: {}", 路徑.display()))?;
+            .with_context(|| format!("無法讀取配方名錄文件: {}", 路徑.display()))?;
         Self::從文本解析(&原文)
-            .with_context(|| format!("解析配方目錄文件失敗: {}", 路徑.display()))
+            .with_context(|| format!("解析配方名錄文件失敗: {}", 路徑.display()))
     }
 
-    /// 合併外部目錄, 同名配方條目由新目錄覆蓋
-    pub fn 合併(&mut self, 其他: 配方目錄) {
+    /// 合併附加名錄, 同名配方條目由新名錄覆蓋
+    pub fn 合併(&mut self, 其他: 配方名錄) {
         for (配方名, 條目) in 其他.recipes {
             self.recipes.insert(配方名, 條目);
         }
@@ -468,7 +474,7 @@ impl 場地配置檔 {
     }
 }
 
-/// 標記哪些目錄場地已由命令行或環境變量顯式指定 (避免被 `user.toml` profile 覆蓋)
+/// 標記哪些目錄場地已由命令行或環境變量顯式指定 (避免被本機 `config.toml` profile 覆蓋)
 #[derive(Debug, Clone, Copy, Default)]
 pub struct 顯式場地標記 {
     pub 工作區: bool,
@@ -477,28 +483,36 @@ pub struct 顯式場地標記 {
     pub 整備場地: bool,
 }
 
-/// 用家處方文件 (`user.toml`)
+/// 本機工作區配置文件 (`<RIME_WORKSPACE>/config.toml`, 僅限本機環境與默認名錄)
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
-pub struct 用家處方 {
+pub struct 工作區配置 {
     #[serde(default)]
     pub catalogs: Vec<String>,
     #[serde(default)]
     pub profile: BTreeMap<String, 場地配置檔>,
-    #[serde(default)]
-    pub steps: Vec<處方步驟>,
 }
 
-impl 用家處方 {
+impl 工作區配置 {
     pub fn 從文本解析(原文: &str) -> anyhow::Result<Self> {
-        toml::from_str(原文).context("解析用家處方失敗")
+        toml::from_str(原文).context("解析工作區配置文件失敗")
     }
 
     pub fn 從文件讀取(路徑: &Path) -> anyhow::Result<Self> {
         let 原文 = fs::read_to_string(路徑)
-            .with_context(|| format!("無法讀取用家處方文件: {}", 路徑.display()))?;
+            .with_context(|| format!("無法讀取工作區配置文件: {}", 路徑.display()))?;
         Self::從文本解析(&原文)
-            .with_context(|| format!("解析用家處方文件失敗: {}", 路徑.display()))
+            .with_context(|| format!("解析工作區配置文件失敗: {}", 路徑.display()))
+    }
+
+    /// 嘗試讀取 `<工作區>/config.toml`; 若文件不存在則返回空默認配置
+    pub fn 從工作區載入(工作區: &Path) -> anyhow::Result<Self> {
+        let 路徑 = 工作區.join("config.toml");
+        if !路徑.is_file() {
+            return Ok(Self::default());
+        }
+        log::debug!("載入工作區配置: {}", 路徑.display());
+        Self::從文件讀取(&路徑)
     }
 
     /// 根據名稱選取配置檔; 未指定時嘗試使用 `[profile.default]`
@@ -507,7 +521,7 @@ impl 用家處方 {
             Some(名稱) => self.profile.get(名稱).map(Some).ok_or_else(|| {
                 let 可選: Vec<&str> = self.profile.keys().map(String::as_str).collect();
                 anyhow!(
-                    "處方中找不到配置檔 [{}] (可選: {})",
+                    "工作區配置中找不到配置檔 [{}] (可選: {})",
                     名稱,
                     if 可選.is_empty() {
                         "無".to_string()
@@ -548,10 +562,12 @@ mod tests {
     use claims::{assert_err, assert_ok};
 
     #[test]
-    fn 測試處方解析_行內混合陣列與多行表陣列等價() {
-        let 行內寫法 = r#"
+    fn 測試配方步驟解析與工作區配置隔離() {
+        let 配方原文 = r#"
+[recipe]
+id = "my-setup"
+name = "我的主力配置"
 catalogs = ["rime/rime-recipes"]
-
 steps = [
   "prelude",
   { recipe = "octagram", params = { schema = "luna_pinyin" } },
@@ -559,25 +575,20 @@ steps = [
   { patch = { config = "default", key = "menu/page_size", value = "9" } },
   { select = "luna_pinyin" },
 ]
-
-[profile.default]
-frontend = "auto"
-
-[profile.emacs-rime]
-target_dir = "/tmp/emacs-rime"
 "#;
-        let 處方 = assert_ok!(用家處方::從文本解析(行內寫法));
-        assert_eq!(處方.catalogs, vec!["rime/rime-recipes"]);
-        assert_eq!(處方.steps.len(), 5);
-        assert_eq!(處方.steps[0], 處方步驟::簡寫配方("prelude".into()));
+        let 說明 = assert_ok!(配方說明::從文本解析(配方原文));
+        assert_eq!(說明.recipe.catalogs, vec!["rime/rime-recipes"]);
+        let 步驟 = 說明.全部步驟();
+        assert_eq!(步驟.len(), 5);
+        assert_eq!(步驟[0], 處方步驟::簡寫配方("prelude".into()));
         assert_eq!(
-            處方.steps[2],
+            步驟[2],
             處方步驟::加入方案(加入方案步驟 {
                 add: vec!["luna_pinyin".into(), "terra_pinyin".into()]
             })
         );
         assert_eq!(
-            處方.steps[4],
+            步驟[4],
             處方步驟::選擇方案(選擇方案步驟 {
                 select: "luna_pinyin".into()
             })
@@ -593,19 +604,48 @@ variant = "hans"
 [[steps]]
 patch = { config = "default", key = "menu/page_size", value = "9" }
 "#;
-        let 處方2 = assert_ok!(用家處方::從文本解析(表陣列寫法));
-        assert_eq!(處方2.steps.len(), 2);
-        match &處方2.steps[0] {
+        let 說明2 = assert_ok!(配方說明::從文本解析(表陣列寫法));
+        assert_eq!(說明2.steps.len(), 2);
+        match &說明2.steps[0] {
             處方步驟::調用配方(調用) => {
                 assert_eq!(調用.recipe, "octagram");
-                assert_eq!(調用.params.get("schema").map(String::as_str), Some("luna_pinyin"));
+                assert_eq!(
+                    調用.params.get("schema").map(String::as_str),
+                    Some("luna_pinyin")
+                );
                 assert_eq!(調用.params.get("variant").map(String::as_str), Some("hans"));
             }
             other => panic!("預期調用配方, 實際得到: {:?}", other),
         }
 
-        // 未知字段應報錯
-        assert_err!(用家處方::從文本解析("steps = [{ bogus = 1 }]"));
+        // 配方中嚴格禁止夾帶本機環境 [profile.*] 或未知步驟字段
+        assert_err!(配方說明::從文本解析("[profile.default]\nfrontend = \"squirrel\"\n"));
+        assert_err!(配方說明::從文本解析("steps = [{ bogus = 1 }]"));
+
+        // 本機工作區配置 (config.toml) 承載 catalogs 與 [profile.*], 禁止混入 steps
+        let 配置原文 = r#"
+catalogs = ["rime/rime-recipes"]
+
+[profile.default]
+frontend = "auto"
+
+[profile.emacs-rime]
+target_dir = "/tmp/emacs-rime"
+"#;
+        let 配置 = assert_ok!(工作區配置::從文本解析(配置原文));
+        assert_eq!(配置.catalogs, vec!["rime/rime-recipes"]);
+        assert_eq!(
+            assert_ok!(配置.選取配置檔(None))
+                .and_then(|p| p.frontend.as_deref()),
+            Some("auto")
+        );
+        assert_eq!(
+            assert_ok!(配置.選取配置檔(Some("emacs-rime")))
+                .and_then(|p| p.target_dir.as_deref()),
+            Some(Path::new("/tmp/emacs-rime"))
+        );
+        assert_err!(配置.選取配置檔(Some("missing")));
+        assert_err!(工作區配置::從文本解析(r#"steps = ["prelude"]"#));
     }
 
     #[test]
@@ -664,10 +704,10 @@ patch = { config = "{schema}", key = "grammar", value = "{__include: grammar:/{v
     }
 
     #[test]
-    fn 測試配方引用解析_目錄配方與倉庫子配方與名片() {
+    fn 測試配方引用解析_名錄配方與倉庫子配方與名片() {
         assert_eq!(
             assert_ok!(配方引用::解析(":preset")),
-            配方引用::目錄配方("preset".into())
+            配方引用::名錄配方("preset".into())
         );
         assert_eq!(
             assert_ok!(配方引用::解析("rime/plum:extra")),
@@ -745,33 +785,33 @@ patch = { config = "{schema}", key = "grammar", value = "{__include: grammar:/{v
     }
 
     #[test]
-    fn 測試內置目錄元配方與合併覆蓋() {
-        let mut 目錄 = 配方目錄::內置默認();
+    fn 測試內置名錄元配方與合併覆蓋() {
+        let mut 名錄 = 配方名錄::內置默認();
 
         // preset, extra, all 均爲無 source 的純元配方條目
-        let 預設 = 目錄.recipes.get("preset").expect("內置目錄應包含 preset");
+        let 預設 = 名錄.recipes.get("preset").expect("內置名錄應包含 preset");
         assert!(預設.source.is_none());
         assert!(預設.dependencies.contains(&"prelude".to_string()));
         assert!(預設.dependencies.contains(&"luna-pinyin".to_string()));
 
-        let 全部 = 目錄.recipes.get("all").expect("內置目錄應包含 all");
+        let 全部 = 名錄.recipes.get("all").expect("內置名錄應包含 all");
         assert!(全部.source.is_none());
         assert_eq!(全部.dependencies, vec![":preset", ":extra"]);
 
-        // 內置目錄中所有聲明了 source 的條目皆須爲完整的配方名片 (owner/repo)
-        for (配方名, 條目) in &目錄.recipes {
+        // 內置名錄中所有聲明了 source 的條目皆須爲完整的配方名片 (owner/repo)
+        for (配方名, 條目) in &名錄.recipes {
             if let Some(ref 源) = 條目.source {
                 assert_ok!(
                     源.parse::<crate::配方名片>(),
-                    "內置目錄條目 [{}] 的 source [{}] 應爲完整配方名片",
+                    "內置名錄條目 [{}] 的 source [{}] 應爲完整配方名片",
                     配方名,
                     源
                 );
             }
         }
 
-        // 合併外部目錄應覆蓋同名條目並新增條目
-        let 外部 = assert_ok!(配方目錄::從文本解析(
+        // 合併附加名錄應覆蓋同名條目並新增條目
+        let 附加 = assert_ok!(配方名錄::從文本解析(
             r#"
 [recipes.custom]
 name = "自定義集合"
@@ -782,11 +822,11 @@ name = "自定義包"
 source = "lotem/rime-my-pkg"
 "#
         ));
-        目錄.合併(外部);
-        let 自定義 = 目錄.recipes.get("custom").expect("合併後應包含 custom");
+        名錄.合併(附加);
+        let 自定義 = 名錄.recipes.get("custom").expect("合併後應包含 custom");
         assert_eq!(自定義.dependencies, vec!["prelude", "my-pkg"]);
         assert_eq!(
-            目錄.recipes.get("my-pkg").and_then(|r| r.source.as_deref()),
+            名錄.recipes.get("my-pkg").and_then(|r| r.source.as_deref()),
             Some("lotem/rime-my-pkg")
         );
     }

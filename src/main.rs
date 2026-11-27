@@ -1,10 +1,10 @@
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use structopt::StructOpt;
 
 use rime::{
-    frontend, get_rime, 下載參數, 加入輸入方案列表, 安裝源, 工作場地, 展開家目錄, 展開處方計劃,
-    執行處方, 測試輸入法固件, 用家處方, 處方步驟, 製備輸入法固件, 計劃動作,
-    設置引擎構建與整備參數, 處方執行選項, 選擇輸入方案, 載入處方目錄, 配置補丁,
+    frontend, get_rime, 下載參數, 加入輸入方案列表, 安裝源, 工作場地, 工作區配置, 展開家目錄,
+    展開處方計劃, 執行配方計劃, 測試輸入法固件, 處方步驟, 製備輸入法固件, 計劃動作,
+    設置引擎構建與整備參數, 處方執行選項, 選擇輸入方案, 載入工作區名錄, 配置補丁,
     部署輸入法固件, 默認工作區, 顯式場地標記,
 };
 
@@ -18,6 +18,14 @@ struct 場地參數 {
         global = true
     )]
     工作區: Option<PathBuf>,
+    /// 選用工作區配置 (<RIME_WORKSPACE>/config.toml) 中的場地配置檔 (`[profile.<NAME>]`)
+    #[structopt(
+        long = "profile",
+        env = "RIME_PROFILE",
+        value_name = "NAME",
+        global = true
+    )]
+    配置檔: Option<String>,
     /// 配方包下載緩存目錄 (默認 <RIME_WORKSPACE>/pkg)
     #[structopt(
         long = "download-dir",
@@ -156,36 +164,13 @@ enum 子命令 {
         /// 要向列表中追加的輸入方案
         schemata: Vec<String>,
     },
-    /// 按用家處方文件 (user.toml) 依序安裝配方並執行內置步驟
-    Apply {
-        /// 處方文件路徑
-        #[structopt(default_value = "user.toml", value_name = "FILE")]
-        處方文件: PathBuf,
-        /// 選用處方中指定的配置檔 (`[profile.<NAME>]`)
-        #[structopt(long = "profile", value_name = "NAME")]
-        配置檔: Option<String>,
-        /// 跳過下載步驟, 直接從本地緩存倉庫安裝
-        #[structopt(long = "no-download")]
-        不下載: bool,
-        /// 僅展開並預覽執行計劃, 不改動工作區文件
-        #[structopt(long = "dry-run")]
-        乾跑: bool,
-        /// 執行完處方步驟後順帶構建輸入法固件
-        #[structopt(long = "build")]
-        構建: bool,
-        /// 執行完處方步驟後順帶構建, 測試並部署至目標位置
-        #[structopt(long = "deploy")]
-        部署: bool,
-        #[structopt(flatten)]
-        下載選項: 下載選項,
-    },
     /// 構建輸入法固件
     Build,
     /// 部署輸入法固件到目標位置
     Deploy,
-    /// 下載配方包與其傳遞依賴 (支持 :preset, repo:name 及本地配方)
+    /// 下載配方包與其傳遞依賴 (無參數時自動讀取當前目錄 recipe.toml)
     Download {
-        /// 要下載的配方包
+        /// 要下載的配方引用 (支持 :preset, repo:name, ., .:name, *.recipe.toml 等)
         recipes: Vec<String>,
         #[structopt(flatten)]
         下載選項: 下載選項,
@@ -201,15 +186,21 @@ enum 子命令 {
         #[structopt(flatten)]
         下載選項: 下載選項,
     },
-    /// 安裝配方及其依賴 (依賴先於自身, 自動去重; 支持 :preset, repo:name, ., .:name 等)
+    /// 安裝配方及其依賴並執行配方步驟 (無參數時自動讀取當前目錄 recipe.toml)
     Install {
         /// 跳過下載步驟, 直接從本地緩存倉庫安裝
         #[structopt(long = "no-download")]
         不下載: bool,
-        /// 僅展開並預覽安裝計劃, 不改動工作區文件
+        /// 僅展開並預覽執行計劃, 不改動工作區文件
         #[structopt(long = "dry-run")]
         乾跑: bool,
-        /// 要安裝的配方
+        /// 安裝完畢後順帶構建輸入法固件
+        #[structopt(long = "build")]
+        構建: bool,
+        /// 安裝完畢後順帶構建, 測試並部署至目標位置
+        #[structopt(long = "deploy")]
+        部署: bool,
+        /// 要安裝的配方引用 (支持 :preset, repo:name, ., .:name, *.recipe.toml 等)
         recipes: Vec<String>,
         #[structopt(flatten)]
         下載選項: 下載選項,
@@ -311,6 +302,21 @@ fn 輸出環境信息(場地: &工作場地, vars: &[String]) -> anyhow::Result<
     Ok(())
 }
 
+fn 解析命令行配方列表(
+    recipes: Vec<String>,
+    當前目錄: Option<&Path>,
+) -> anyhow::Result<Vec<處方步驟>> {
+    if !recipes.is_empty() {
+        return Ok(recipes.into_iter().map(處方步驟::簡寫配方).collect());
+    }
+    if 當前目錄.is_some_and(|dir| dir.join("recipe.toml").is_file()) {
+        return Ok(vec![處方步驟::簡寫配方(".".into())]);
+    }
+    anyhow::bail!(
+        "當前目錄未找到 recipe.toml, 請指定要處理的配方引用 (如 :preset, luna-pinyin 或 .)"
+    );
+}
+
 fn main() -> anyhow::Result<()> {
     let 參數 = 命令行參數::from_args();
     if 參數.靜默 && 參數.詳細 > 0 {
@@ -319,75 +325,17 @@ fn main() -> anyhow::Result<()> {
     初始化日誌(參數.靜默, 參數.詳細);
     log::debug!("參數: {:?}", 參數);
     let 顯式標記 = 參數.場地.顯式標記();
-    let 場地 = 工作場地::from(&參數.場地);
+    let 基礎場地 = 工作場地::from(&參數.場地);
+    let 工作區配置 = 工作區配置::從工作區載入(&基礎場地.工作區)?;
+    let 場地 = match 工作區配置.選取配置檔(參數.場地.配置檔.as_deref())? {
+        Some(配置) => 配置.套用至(&基礎場地, &顯式標記),
+        None => 基礎場地,
+    };
 
     match 參數.命令 {
         子命令::Add { schemata } => {
             設置引擎構建與整備參數(&場地.源碼場地, &場地.整備場地)?;
             加入輸入方案列表(&schemata)?;
-        }
-        子命令::Apply {
-            處方文件,
-            配置檔,
-            不下載,
-            乾跑,
-            構建,
-            部署,
-            下載選項,
-        } => {
-            let 處方 = 用家處方::從文件讀取(&處方文件)?;
-            let 生效場地 = match 處方.選取配置檔(配置檔.as_deref())? {
-                Some(配置) => 配置.套用至(&場地, &顯式標記),
-                None => 場地.clone(),
-            };
-            let 選項 = 處方執行選項 {
-                不下載,
-                乾跑,
-                下載參數: 下載參數::from(&下載選項),
-                本地配方目錄: None,
-            };
-            let 處方所在目錄 = 處方文件.parent().filter(|p| !p.as_os_str().is_empty());
-            let 結果 = 執行處方(&處方, 處方所在目錄, &生效場地, &選項)?;
-            if 乾跑 {
-                for (序號, 動作) in 結果.計劃.iter().enumerate() {
-                    println!("{:>2}. {}", 序號 + 1, 動作);
-                }
-                if 構建 || 部署 {
-                    println!("    -> build");
-                }
-                if 部署 {
-                    let (目標, _) = 生效場地.解析部署目標()?;
-                    println!("    -> test");
-                    println!("    -> deploy {}", 目標.display());
-                }
-                return Ok(());
-            }
-            if 結果.安裝統計.更新文件數 == 0 {
-                log::info!(
-                    "處方執行完畢 (檢視 {} 份配方, {} 項補丁, 未動任何文件)",
-                    結果.已安裝配方數,
-                    結果.已執行補丁數
-                );
-            } else {
-                log::info!(
-                    "處方執行完畢 (安裝 {} 份配方, {} 項補丁, 共更新 {} 卷文件)",
-                    結果.已安裝配方數,
-                    結果.已執行補丁數,
-                    結果.安裝統計.更新文件數
-                );
-            }
-            if 構建 || 部署 {
-                設置引擎構建與整備參數(&生效場地.源碼場地, &生效場地.整備場地)?;
-                製備輸入法固件()?;
-            }
-            if 部署 {
-                測試輸入法固件(&生效場地.整備場地, &[])?;
-                let (目標場地, 命中前端) = 生效場地.解析部署目標()?;
-                if let Some(前端) = 命中前端 {
-                    log::info!("目標前端: {} ({})", 前端, 目標場地.display());
-                }
-                部署輸入法固件(&生效場地.整備場地, &目標場地)?;
-            }
         }
         子命令::Build => {
             設置引擎構建與整備參數(&場地.源碼場地, &場地.整備場地)?;
@@ -402,20 +350,20 @@ fn main() -> anyhow::Result<()> {
         }
         子命令::Download { recipes, 下載選項 } => {
             let 當前目錄 = std::env::current_dir().ok();
+            let 步驟列表 = 解析命令行配方列表(recipes, 當前目錄.as_deref())?;
             let 選項 = 處方執行選項 {
                 不下載: false,
                 乾跑: false,
                 下載參數: 下載參數::from(&下載選項),
                 本地配方目錄: 當前目錄.clone(),
             };
-            let 目錄 = 載入處方目錄(
-                &用家處方::default(),
-                當前目錄.as_deref(),
+            let 名錄 = 載入工作區名錄(
+                &工作區配置,
+                Some(&場地.工作區),
                 &場地.下載場地,
                 &選項,
             )?;
-            let 步驟列表: Vec<處方步驟> = recipes.into_iter().map(處方步驟::簡寫配方).collect();
-            let 計劃 = 展開處方計劃(&步驟列表, &目錄, 當前目錄.as_deref(), &場地.下載場地, &選項)?;
+            let 計劃 = 展開處方計劃(&步驟列表, &名錄, 當前目錄.as_deref(), &場地.下載場地, &選項)?;
             let 已下載數 = 計劃
                 .iter()
                 .filter(|a| {
@@ -443,42 +391,69 @@ fn main() -> anyhow::Result<()> {
         子命令::Install {
             不下載,
             乾跑,
+            構建,
+            部署,
             recipes,
             下載選項,
         } => {
             let 當前目錄 = std::env::current_dir().ok();
-            let 處方 = 用家處方 {
-                steps: recipes.into_iter().map(處方步驟::簡寫配方).collect(),
-                ..Default::default()
-            };
+            let 步驟列表 = 解析命令行配方列表(recipes, 當前目錄.as_deref())?;
             let 選項 = 處方執行選項 {
                 不下載,
                 乾跑,
                 下載參數: 下載參數::from(&下載選項),
-                本地配方目錄: 當前目錄.clone(),
+                本地配方目錄: 當前目錄,
             };
-            let 結果 = 執行處方(&處方, 當前目錄.as_deref(), &場地, &選項)?;
+            let 結果 = 執行配方計劃(&步驟列表, &工作區配置, &場地, &選項)?;
             if 乾跑 {
                 for (序號, 動作) in 結果.計劃.iter().enumerate() {
                     println!("{:>2}. {}", 序號 + 1, 動作);
+                }
+                if 構建 || 部署 {
+                    println!("    -> build");
+                }
+                if 部署 {
+                    let (目標, _) = 場地.解析部署目標()?;
+                    println!("    -> test");
+                    println!("    -> deploy {}", 目標.display());
                 }
                 return Ok(());
             }
             if 結果.安裝統計.更新文件數 == 0 {
                 if 結果.已執行補丁數 > 0 {
                     log::info!(
-                        "已執行 {} 項補丁 (未動任何配方文件)",
+                        "配方執行完畢 (檢視 {} 份配方, {} 項補丁, 未動任何文件)",
+                        結果.已安裝配方數,
                         結果.已執行補丁數
                     );
                 } else {
                     log::info!("未動任何文件");
                 }
+            } else if 結果.已執行補丁數 > 0 {
+                log::info!(
+                    "已安裝 {} 份配方, 執行 {} 項補丁, 共更新 {} 卷文件",
+                    結果.已安裝配方數,
+                    結果.已執行補丁數,
+                    結果.安裝統計.更新文件數
+                );
             } else {
                 log::info!(
                     "已安裝 {} 份配方, 共更新 {} 卷文件",
                     結果.已安裝配方數,
                     結果.安裝統計.更新文件數
                 );
+            }
+            if 構建 || 部署 {
+                設置引擎構建與整備參數(&場地.源碼場地, &場地.整備場地)?;
+                製備輸入法固件()?;
+            }
+            if 部署 {
+                測試輸入法固件(&場地.整備場地, &[])?;
+                let (目標場地, 命中前端) = 場地.解析部署目標()?;
+                if let Some(前端) = 命中前端 {
+                    log::info!("目標前端: {} ({})", 前端, 目標場地.display());
+                }
+                部署輸入法固件(&場地.整備場地, &目標場地)?;
             }
         }
         子命令::Patch { config, key, value } => {

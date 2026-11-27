@@ -10,9 +10,10 @@
 - **中文編程**: 業務領域的類型名, 函數名, 變量名, 測試名及日誌優先使用清晰精煉的中文; 標準庫, 第三方庫符號及貼近底層綁定的內部模塊沿用原有英文寫法.
 - **統一術語**:
   - 區分 [鍵] 與 [紐]: [鍵] 指代鍵盤按鍵開關; [紐] 指代計算機中用於檢索與排序的 key (如紐-值對).
+  - 區分 [名錄] 與 [目錄]: [名錄] 指代配方清單索引 (`catalog.toml`, 即 `配方名錄`); [目錄] 專指文件系統目錄 (directory).
   - [配方]: 輸入法程序及數據的分發單位.
   - [配方名片]: 具體配方倉庫的完整標識 (`方家/名字[@版本]`, 如 `rime/rime-prelude`, `lotem/rime-octagram-data@hant`).
-  - [配方引用]: 用家在命令行或處方中書寫的配方表達式, 支持目錄簡寫 (`prelude`, `:preset`), 倉庫子配方 (`rime/plum:extra`, `emoji:customize`) 及完整配方名片.
+  - [配方引用]: 用家在命令行或配方中書寫的配方表達式, 支持名錄簡寫 (`prelude`, `:preset`), 倉庫子配方 (`rime/plum:extra`, `emoji:customize`) 及完整配方名片.
   - [輸入方案]: 呈現給用家的輸入法及其配置.
   - [韻書]: 定義字詞與輸入碼的文件 (詞典).
   - [用家]: 使用軟件的用戶.
@@ -20,7 +21,7 @@
 ## 項目架構約定
 
 - **工作區與四場地管線** (`main.rs` 全局場地參數):
-  - `RIME_WORKSPACE` (`--workspace`, 默認 `~/.rime`): 全局工作區根路徑, 下設以下四個場地.
+  - `RIME_WORKSPACE` (`--workspace`, 默認 `~/.rime`): 全局工作區根路徑, 下設本機配置文件 `<RIME_WORKSPACE>/config.toml` (存儲本機 `[profile.*]` 與默認 `catalogs`, 搭配全局 `--profile`) 及以下四個場地.
   - `DOWNLOAD_DIR` (`--download-dir`, 默認 `<RIME_WORKSPACE>/pkg`): 配方包 Git 倉庫本地緩存.
   - `SOURCE_DIR` (`--source-dir`, 默認 `<RIME_WORKSPACE>/src`): 編譯期源文件 (`*.yaml`, 非文檔 `*.txt`).
   - `STAGING_DIR` (`--staging-dir`, 默認 `<RIME_WORKSPACE>/stage`): 運行時資產與構建整備目錄 (`build/`, `*.gram`, `rime.lua`, `opencc/`, `lua/`).
