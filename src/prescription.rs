@@ -5,14 +5,15 @@ use std::fmt;
 use std::path::{Path, PathBuf};
 
 use crate::download::{下載參數, 下載配方包, 檢出倉庫分支};
-use crate::install::{按規則安裝配方, 安裝統計};
+use crate::install::{按規則安裝配方, 安裝統計, 從目錄安裝配方};
 use crate::manifest::{
-    展開佔位符, 安裝規則, 用家處方, 補丁定義, 處方步驟, 配方引用, 配方目錄, 配方說明, 配方調用,
+    展開佔位符, 安裝規則, 是本地路徑引用, 用家處方, 補丁定義, 處方步驟, 配方引用, 配方目錄,
+    配方說明, 配方調用,
 };
 use crate::package::配方包;
 use crate::recipe::配方名片;
 use crate::rime_levers::{加入輸入方案列表, 設置引擎構建與整備參數, 選擇輸入方案, 配置補丁};
-use crate::工作場地;
+use crate::{展開家目錄, 工作場地};
 
 /// 執行用家處方時的選項
 #[derive(Debug, Clone, Default)]
@@ -20,13 +21,32 @@ pub struct 處方執行選項 {
     pub 不下載: bool,
     pub 乾跑: bool,
     pub 下載參數: 下載參數,
+    /// 若設爲某目錄 (如 `rime install` / `download` 的當前工作目錄),
+    /// 則自動疊加該目錄的 `catalog.toml`, 並在解析 `:<name>` 時優先查找 `<name>.recipe.toml`
+    pub 本地配方目錄: Option<PathBuf>,
+}
+
+/// 單個待安裝配方包的來源 (工作區緩存中的遠端配方名片, 或本地文件系統目錄)
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub enum 安裝源 {
+    配方名片(配方名片),
+    本地目錄(PathBuf),
+}
+
+impl fmt::Display for 安裝源 {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::配方名片(名片) => write!(f, "{名片}"),
+            Self::本地目錄(路徑) => write!(f, "{}", 路徑.display()),
+        }
+    }
 }
 
 /// 展開依賴與佔位符後的扁平有序執行計劃動作
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum 計劃動作 {
     安裝配方 {
-        配方: 配方名片,
+        來源: 安裝源,
         安裝規則: Option<安裝規則>,
     },
     加入方案(Vec<String>),
@@ -37,7 +57,7 @@ pub enum 計劃動作 {
 impl fmt::Display for 計劃動作 {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            Self::安裝配方 { 配方, .. } => write!(f, "install {配方}"),
+            Self::安裝配方 { 來源, .. } => write!(f, "install {來源}"),
             Self::加入方案(衆方案) => write!(f, "add {}", 衆方案.join(" ")),
             Self::配置補丁(補丁) => {
                 write!(f, "patch {} {} {}", 補丁.config, 補丁.key, 補丁.value)
@@ -56,7 +76,7 @@ pub struct 處方執行結果 {
     pub 已執行補丁數: usize,
 }
 
-/// 加載內置默認目錄, 並依序合併處方聲明的外部目錄 (本地 `.toml` 或 Git 倉庫內的 `catalog.toml`)
+/// 加載內置默認目錄, 並依序合併當前本地目錄 (若有) 及處方聲明的外部目錄
 pub fn 載入處方目錄(
     處方: &用家處方,
     處方所在目錄: Option<&Path>,
@@ -65,10 +85,21 @@ pub fn 載入處方目錄(
 ) -> anyhow::Result<配方目錄> {
     let mut 目錄 = 配方目錄::內置默認();
 
+    if let Some(ref 本地目錄) = 選項.本地配方目錄 {
+        let 本地目錄文件 = 本地目錄.join("catalog.toml");
+        if 本地目錄文件.is_file() {
+            let 外部目錄 = 配方目錄::從文件讀取(&本地目錄文件)?;
+            log::info!("載入本地配方目錄: {}", 本地目錄文件.display());
+            目錄.合併(外部目錄);
+        }
+    }
+
+    let 基準 = 處方所在目錄.or(選項.本地配方目錄.as_deref());
+
     for 來源 in &處方.catalogs {
-        let 本地候選 = match 處方所在目錄 {
-            Some(基準) if Path::new(來源).is_relative() => 基準.join(來源),
-            _ => Path::new(來源).to_path_buf(),
+        let 本地候選 = match 基準 {
+            Some(基準路徑) if Path::new(來源).is_relative() => 基準路徑.join(展開家目錄(Path::new(來源))),
+            _ => 展開家目錄(Path::new(來源)),
         };
         if 來源.ends_with(".toml") || 本地候選.is_file() {
             let 外部目錄 = 配方目錄::從文件讀取(&本地候選)?;
@@ -76,8 +107,26 @@ pub fn 載入處方目錄(
             目錄.合併(外部目錄);
             continue;
         }
+        if 是本地路徑引用(來源) || 本地候選.is_dir() {
+            let 目錄路徑 = 本地候選.join("catalog.toml");
+            let 外部目錄 = 配方目錄::從文件讀取(&目錄路徑)
+                .with_context(|| format!("本地目錄 {} 缺少有效的 catalog.toml", 本地候選.display()))?;
+            log::debug!("載入本地目錄配方目錄: {}", 目錄路徑.display());
+            目錄.合併(外部目錄);
+            continue;
+        }
 
-        let 名片 = 解析倉庫名片(&目錄, 來源)?;
+        let 名片 = match 解析宿主安裝源(&目錄, 來源, 基準)? {
+            安裝源::配方名片(名片) => 名片,
+            安裝源::本地目錄(目錄路徑) => {
+                let 目錄文件 = 目錄路徑.join("catalog.toml");
+                let 外部目錄 = 配方目錄::從文件讀取(&目錄文件)
+                    .with_context(|| format!("本地目錄 {} 缺少有效的 catalog.toml", 目錄路徑.display()))?;
+                log::debug!("載入本地目錄配方目錄: {}", 目錄文件.display());
+                目錄.合併(外部目錄);
+                continue;
+            }
+        };
         let 包 = 配方包 {
             配方: 名片.clone(),
             倉庫域名: 選項.下載參數.倉庫域名(),
@@ -117,6 +166,7 @@ pub fn 載入處方目錄(
 pub fn 展開處方計劃(
     步驟列表: &[處方步驟],
     目錄: &配方目錄,
+    基準目錄: Option<&Path>,
     下載場地: &Path,
     選項: &處方執行選項,
 ) -> anyhow::Result<Vec<計劃動作>> {
@@ -128,8 +178,9 @@ pub fn 展開處方計劃(
         正在展開棧: Vec::new(),
         計劃: Vec::new(),
     };
+    let 有效基準 = 基準目錄.or(選項.本地配方目錄.as_deref());
     for 步驟 in 步驟列表 {
-        展開器.展開步驟(步驟, 目錄)?;
+        展開器.展開步驟(步驟, 目錄, 有效基準)?;
     }
     Ok(展開器.計劃)
 }
@@ -142,7 +193,8 @@ pub fn 執行處方(
     選項: &處方執行選項,
 ) -> anyhow::Result<處方執行結果> {
     let 目錄 = 載入處方目錄(處方, 處方所在目錄, &場地.下載場地, 選項)?;
-    let 計劃 = 展開處方計劃(&處方.steps, &目錄, &場地.下載場地, 選項)?;
+    let 基準 = 處方所在目錄.or(選項.本地配方目錄.as_deref());
+    let 計劃 = 展開處方計劃(&處方.steps, &目錄, 基準, &場地.下載場地, 選項)?;
 
     if 選項.乾跑 {
         return Ok(處方執行結果 {
@@ -158,14 +210,22 @@ pub fn 執行處方(
 
     for 動作 in &計劃 {
         match 動作 {
-            計劃動作::安裝配方 { 配方, 安裝規則 } => {
-                結果.安裝統計 += 按規則安裝配方(
-                    配方,
-                    &場地.下載場地,
-                    &場地.源碼場地,
-                    &場地.整備場地,
-                    安裝規則.as_ref(),
-                )?;
+            計劃動作::安裝配方 { 來源, 安裝規則 } => {
+                結果.安裝統計 += match 來源 {
+                    安裝源::配方名片(名片) => 按規則安裝配方(
+                        名片,
+                        &場地.下載場地,
+                        &場地.源碼場地,
+                        &場地.整備場地,
+                        安裝規則.as_ref(),
+                    )?,
+                    安裝源::本地目錄(目錄路徑) => 從目錄安裝配方(
+                        目錄路徑,
+                        &場地.源碼場地,
+                        &場地.整備場地,
+                        安裝規則.as_ref(),
+                    )?,
+                };
                 結果.已安裝配方數 += 1;
             }
             計劃動作::加入方案(衆方案) => {
@@ -189,17 +249,40 @@ pub fn 執行處方(
 
 struct 已解析配方 {
     說明: 配方說明,
-    安裝目標: Option<配方名片>,
+    安裝目標: Option<安裝源>,
     基礎標識: String,
     倉庫目錄: Option<配方目錄>,
+    作用域基準目錄: Option<PathBuf>,
 }
 
-fn 解析可選配方名片(配方名: &str, 源: Option<&str>) -> anyhow::Result<Option<配方名片>> {
+fn 規範化本地路徑(路徑文本: &str, 基準目錄: Option<&Path>) -> PathBuf {
+    let 展開後 = 展開家目錄(Path::new(路徑文本.trim()));
+    let 完整路徑 = if 展開後.is_relative() {
+        match 基準目錄 {
+            Some(基準) => 基準.join(&展開後),
+            None => std::env::current_dir()
+                .map(|cwd| cwd.join(&展開後))
+                .unwrap_or(展開後),
+        }
+    } else {
+        展開後
+    };
+    std::fs::canonicalize(&完整路徑).unwrap_or(完整路徑)
+}
+
+fn 解析可選安裝源(
+    配方名: &str,
+    源: Option<&str>,
+    基準目錄: Option<&Path>,
+) -> anyhow::Result<Option<安裝源>> {
     match 源.map(str::trim).filter(|s| !s.is_empty()) {
+        Some(文本) if 是本地路徑引用(文本) => {
+            Ok(Some(安裝源::本地目錄(規範化本地路徑(文本, 基準目錄))))
+        }
         Some(名片文本) => 名片文本
             .parse::<配方名片>()
             .with_context(|| format!("配方 [{}] 的 source 配方名片無效", 配方名))
-            .map(Some),
+            .map(|名片| Some(安裝源::配方名片(名片))),
         None => Ok(None),
     }
 }
@@ -210,21 +293,28 @@ fn 解析直接配方名片(目標: &str) -> anyhow::Result<配方名片> {
         目標.parse()
     } else {
         bail!(
-            "配方目錄中找不到簡寫 [{}] (若要直接指定遠端倉庫, 請使用 owner/repo[@branch] 格式)",
+            "配方目錄中找不到簡寫 [{}] (若要直接指定遠端倉庫, 請使用 owner/repo[@branch] 格式; 若爲本地目錄請使用 ./ 或絕對路徑)",
             目標
         );
     }
 }
 
-fn 解析倉庫名片(目錄: &配方目錄, 倉庫文本: &str) -> anyhow::Result<配方名片> {
+fn 解析宿主安裝源(
+    目錄: &配方目錄,
+    倉庫文本: &str,
+    基準目錄: Option<&Path>,
+) -> anyhow::Result<安裝源> {
+    if 是本地路徑引用(倉庫文本) {
+        return Ok(安裝源::本地目錄(規範化本地路徑(倉庫文本, 基準目錄)));
+    }
     if let Some(條目) = 目錄.recipes.get(倉庫文本) {
-        let 名片 = 解析可選配方名片(倉庫文本, 條目.source.as_deref())?.ok_or_else(|| {
+        let 源 = 解析可選安裝源(倉庫文本, 條目.source.as_deref(), 基準目錄)?.ok_or_else(|| {
             anyhow!(
                 "目錄配方 [{}] 沒有關聯倉庫 (source), 無法作爲倉庫引用",
                 倉庫文本
             )
         })?;
-        return Ok(名片);
+        return Ok(源);
     }
     if let Some((基名, 版本)) = 倉庫文本.split_once('@') {
         if let Some(條目) = 目錄.recipes.get(基名) {
@@ -232,25 +322,32 @@ fn 解析倉庫名片(目錄: &配方目錄, 倉庫文本: &str) -> anyhow::Resu
             if 版本.is_empty() {
                 bail!("無效的配方引用 [{}]: `@` 後缺少分支或版本名", 倉庫文本);
             }
-            let mut 名片 = 解析可選配方名片(基名, 條目.source.as_deref())?.ok_or_else(|| {
+            let 源 = 解析可選安裝源(基名, 條目.source.as_deref(), 基準目錄)?.ok_or_else(|| {
                 anyhow!(
                     "目錄配方 [{}] 沒有關聯倉庫 (source), 無法指定分支 [{}]",
                     基名,
                     版本
                 )
             })?;
-            名片.版本 = Some(版本.to_string());
-            return Ok(名片);
+            return match 源 {
+                安裝源::配方名片(mut 名片) => {
+                    名片.版本 = Some(版本.to_string());
+                    Ok(安裝源::配方名片(名片))
+                }
+                安裝源::本地目錄(_) => {
+                    bail!("本地目錄配方 [{}] 不支持指定分支 [{}]", 基名, 版本)
+                }
+            };
         }
     }
-    解析直接配方名片(倉庫文本)
+    Ok(安裝源::配方名片(解析直接配方名片(倉庫文本)?))
 }
 
 struct 計劃展開器<'a> {
     下載場地: &'a Path,
     選項: &'a 處方執行選項,
     已同步倉庫: HashSet<(String, String)>,
-    已計劃安裝包: HashSet<(配方名片, Option<安裝規則>)>,
+    已計劃安裝包: HashSet<(安裝源, Option<安裝規則>)>,
     正在展開棧: Vec<String>,
     計劃: Vec<計劃動作>,
 }
@@ -278,22 +375,90 @@ impl 計劃展開器<'_> {
         Ok(本地倉庫)
     }
 
-    fn 解析目標配方(&mut self, 原始引用: &str, 目錄: &配方目錄) -> anyhow::Result<已解析配方> {
+    fn 準備安裝源並加載說明(
+        &mut self,
+        來源: &安裝源,
+        預設說明: 配方說明,
+        允許覆蓋說明: bool,
+    ) -> anyhow::Result<(配方說明, Option<PathBuf>)> {
+        match 來源 {
+            安裝源::配方名片(名片) => {
+                let 本地倉庫 = self.確保倉庫就緒(名片)?;
+                let 說明路徑 = 本地倉庫.join("recipe.toml");
+                let 說明 = if 允許覆蓋說明 && 說明路徑.is_file() {
+                    配方說明::從文件讀取(&說明路徑)?
+                } else {
+                    預設說明
+                };
+                Ok((說明, None))
+            }
+            安裝源::本地目錄(目錄路徑) => {
+                if !目錄路徑.is_dir() {
+                    bail!("找不到本地配方目錄: {}", 目錄路徑.display());
+                }
+                let 說明路徑 = 目錄路徑.join("recipe.toml");
+                let 說明 = if 允許覆蓋說明 && 說明路徑.is_file() {
+                    配方說明::從文件讀取(&說明路徑)?
+                } else {
+                    預設說明
+                };
+                Ok((說明, Some(目錄路徑.clone())))
+            }
+        }
+    }
+
+    fn 解析目標配方(
+        &mut self,
+        原始引用: &str,
+        目錄: &配方目錄,
+        基準目錄: Option<&Path>,
+    ) -> anyhow::Result<已解析配方> {
         match 配方引用::解析(原始引用)? {
             配方引用::目錄配方(名稱) => {
+                // 若啓用本地配方探測, 優先檢查 ./<name>.recipe.toml
+                if let Some(ref 本地目錄) = self.選項.本地配方目錄 {
+                    let 宿主路徑 =
+                        std::fs::canonicalize(本地目錄).unwrap_or_else(|_| 本地目錄.clone());
+                    let 子說明路徑 = 宿主路徑.join(format!("{名稱}.recipe.toml"));
+                    if 子說明路徑.is_file() {
+                        let 說明 = 配方說明::從文件讀取(&子說明路徑)?;
+                        let 宿主源 = 安裝源::本地目錄(宿主路徑.clone());
+                        let 安裝目標 = if let Some(目標源) = 解析可選安裝源(
+                            原始引用,
+                            說明.recipe.source.as_deref(),
+                            Some(&宿主路徑),
+                        )? {
+                            if 目標源 != 宿主源 {
+                                self.準備安裝源並加載說明(&目標源, 說明.clone(), false)?;
+                            }
+                            Some(目標源)
+                        } else if 說明.install.is_some() {
+                            Some(宿主源)
+                        } else {
+                            None
+                        };
+                        return Ok(已解析配方 {
+                            說明,
+                            安裝目標,
+                            基礎標識: format!("{}:{名稱}", 宿主路徑.display()),
+                            倉庫目錄: None,
+                            作用域基準目錄: Some(宿主路徑),
+                        });
+                    }
+                }
+
                 let 條目 = 目錄
                     .recipes
                     .get(&名稱)
                     .ok_or_else(|| anyhow!("配方目錄中找不到配方 [:{}]", 名稱))?;
                 let mut 說明 = 條目.轉爲配方說明(&名稱);
-                let 安裝目標 = 解析可選配方名片(&名稱, 條目.source.as_deref())?;
+                let 安裝目標 = 解析可選安裝源(&名稱, 條目.source.as_deref(), 基準目錄)?;
+                let mut 作用域基準目錄 = None;
 
-                if let Some(ref 名片) = 安裝目標 {
-                    let 本地倉庫 = self.確保倉庫就緒(名片)?;
-                    let 說明路徑 = 本地倉庫.join("recipe.toml");
-                    if 說明路徑.is_file() {
-                        說明 = 配方說明::從文件讀取(&說明路徑)?;
-                    }
+                if let Some(ref 源) = 安裝目標 {
+                    let (新說明, 新基準) = self.準備安裝源並加載說明(源, 說明, true)?;
+                    說明 = 新說明;
+                    作用域基準目錄 = 新基準;
                 }
 
                 let 基礎標識 = 安裝目標
@@ -305,18 +470,34 @@ impl 計劃展開器<'_> {
                     安裝目標,
                     基礎標識,
                     倉庫目錄: None,
+                    作用域基準目錄,
                 })
             }
             配方引用::倉庫子配方 { 倉庫, 名稱 } => {
-                let 宿主名片 = 解析倉庫名片(目錄, &倉庫)?;
-                let 宿主倉庫 = self.確保倉庫就緒(&宿主名片)?;
-                if !宿主倉庫.exists() {
-                    bail!(
-                        "找不到本地配方倉庫: {} (無法解析子配方 [{}], 請先下載或移除 --no-download / --dry-run)",
-                        宿主倉庫.display(),
-                        原始引用
-                    );
-                }
+                let 宿主源 = 解析宿主安裝源(目錄, &倉庫, 基準目錄)?;
+                let 宿主倉庫 = match &宿主源 {
+                    安裝源::配方名片(名片) => {
+                        let 倉庫路徑 = self.確保倉庫就緒(名片)?;
+                        if !倉庫路徑.exists() {
+                            bail!(
+                                "找不到本地配方倉庫: {} (無法解析子配方 [{}], 請先下載或移除 --no-download / --dry-run)",
+                                倉庫路徑.display(),
+                                原始引用
+                            );
+                        }
+                        倉庫路徑
+                    }
+                    安裝源::本地目錄(目錄路徑) => {
+                        if !目錄路徑.is_dir() {
+                            bail!(
+                                "找不到本地配方目錄: {} (無法解析子配方 [{}])",
+                                目錄路徑.display(),
+                                原始引用
+                            );
+                        }
+                        目錄路徑.clone()
+                    }
+                };
 
                 let 倉庫目錄路徑 = 宿主倉庫.join("catalog.toml");
                 let 倉庫目錄 = if 倉庫目錄路徑.is_file() {
@@ -335,71 +516,93 @@ impl 計劃展開器<'_> {
                 } else {
                     bail!(
                         "倉庫 [{}] 中找不到子配方 [{}] (未發現 {}.recipe.toml, 且 catalog.toml 中無對應條目)",
-                        宿主名片,
+                        宿主源,
                         名稱,
                         名稱
                     );
                 };
 
-                let 安裝目標 =
-                    if let Some(目標名片) = 解析可選配方名片(原始引用, 說明.recipe.source.as_deref())?
-                    {
-                        if 目標名片 != 宿主名片 {
-                            let 目標倉庫 = self.確保倉庫就緒(&目標名片)?;
-                            if 來自倉庫目錄 {
-                                let 目標說明路徑 = 目標倉庫.join("recipe.toml");
-                                if 目標說明路徑.is_file() {
-                                    說明 = 配方說明::從文件讀取(&目標說明路徑)?;
-                                }
-                            }
-                        }
-                        Some(目標名片)
-                    } else if 說明.install.is_some() {
-                        Some(宿主名片.clone())
-                    } else {
-                        None
-                    };
+                let 安裝目標 = if let Some(目標源) = 解析可選安裝源(
+                    原始引用,
+                    說明.recipe.source.as_deref(),
+                    Some(&宿主倉庫),
+                )? {
+                    if 目標源 != 宿主源 {
+                        let (新說明, _) =
+                            self.準備安裝源並加載說明(&目標源, 說明, 來自倉庫目錄)?;
+                        說明 = 新說明;
+                    }
+                    Some(目標源)
+                } else if 說明.install.is_some() {
+                    Some(宿主源.clone())
+                } else {
+                    None
+                };
+
+                let 作用域基準目錄 = match 宿主源 {
+                    安裝源::本地目錄(_) => Some(宿主倉庫),
+                    安裝源::配方名片(_) => None,
+                };
 
                 Ok(已解析配方 {
                     說明,
                     安裝目標,
-                    基礎標識: format!("{宿主名片}:{名稱}"),
+                    基礎標識: format!("{宿主源}:{名稱}"),
                     倉庫目錄,
+                    作用域基準目錄,
                 })
             }
             配方引用::名稱或倉庫(目標) => {
-                let (mut 說明, 安裝目標) = if let Some(條目) = 目錄.recipes.get(&目標) {
-                    let 名片 = 解析可選配方名片(&目標, 條目.source.as_deref())?;
-                    (條目.轉爲配方說明(&目標), 名片)
+                let (mut 說明, 安裝目標) = if 是本地路徑引用(&目標) {
+                    (
+                        配方說明::default(),
+                        Some(安裝源::本地目錄(規範化本地路徑(&目標, 基準目錄))),
+                    )
+                } else if let Some(條目) = 目錄.recipes.get(&目標) {
+                    let 源 = 解析可選安裝源(&目標, 條目.source.as_deref(), 基準目錄)?;
+                    (條目.轉爲配方說明(&目標), 源)
                 } else if let Some((基名, 版本)) = 目標.split_once('@') {
                     if let Some(條目) = 目錄.recipes.get(基名) {
                         let 版本 = 版本.trim();
                         if 版本.is_empty() {
                             bail!("無效的配方引用 [{}]: `@` 後缺少分支或版本名", 目標);
                         }
-                        let mut 名片 =
-                            解析可選配方名片(基名, 條目.source.as_deref())?.ok_or_else(|| {
+                        let 源 = 解析可選安裝源(基名, 條目.source.as_deref(), 基準目錄)?
+                            .ok_or_else(|| {
                                 anyhow!(
                                     "目錄配方 [{}] 沒有關聯倉庫 (source), 無法指定分支 [{}]",
                                     基名,
                                     版本
                                 )
                             })?;
-                        名片.版本 = Some(版本.to_string());
-                        (條目.轉爲配方說明(基名), Some(名片))
+                        let 目標源 = match 源 {
+                            安裝源::配方名片(mut 名片) => {
+                                名片.版本 = Some(版本.to_string());
+                                安裝源::配方名片(名片)
+                            }
+                            安裝源::本地目錄(_) => {
+                                bail!("本地目錄配方 [{}] 不支持指定分支 [{}]", 基名, 版本)
+                            }
+                        };
+                        (條目.轉爲配方說明(基名), Some(目標源))
                     } else {
-                        (配方說明::default(), Some(解析直接配方名片(&目標)?))
+                        (
+                            配方說明::default(),
+                            Some(安裝源::配方名片(解析直接配方名片(&目標)?)),
+                        )
                     }
                 } else {
-                    (配方說明::default(), Some(解析直接配方名片(&目標)?))
+                    (
+                        配方說明::default(),
+                        Some(安裝源::配方名片(解析直接配方名片(&目標)?)),
+                    )
                 };
 
-                if let Some(ref 名片) = 安裝目標 {
-                    let 本地倉庫 = self.確保倉庫就緒(名片)?;
-                    let 說明路徑 = 本地倉庫.join("recipe.toml");
-                    if 說明路徑.is_file() {
-                        說明 = 配方說明::從文件讀取(&說明路徑)?;
-                    }
+                let mut 作用域基準目錄 = None;
+                if let Some(ref 源) = 安裝目標 {
+                    let (新說明, 新基準) = self.準備安裝源並加載說明(源, 說明, true)?;
+                    說明 = 新說明;
+                    作用域基準目錄 = 新基準;
                 }
 
                 let 基礎標識 = 安裝目標
@@ -411,12 +614,18 @@ impl 計劃展開器<'_> {
                     安裝目標,
                     基礎標識,
                     倉庫目錄: None,
+                    作用域基準目錄,
                 })
             }
         }
     }
 
-    fn 展開步驟(&mut self, 步驟: &處方步驟, 目錄: &配方目錄) -> anyhow::Result<()> {
+    fn 展開步驟(
+        &mut self,
+        步驟: &處方步驟,
+        目錄: &配方目錄,
+        基準目錄: Option<&Path>,
+    ) -> anyhow::Result<()> {
         match 步驟 {
             處方步驟::簡寫配方(目標) => self.展開配方調用(
                 &配方調用 {
@@ -424,8 +633,9 @@ impl 計劃展開器<'_> {
                     params: BTreeMap::new(),
                 },
                 目錄,
+                基準目錄,
             ),
-            處方步驟::調用配方(調用) => self.展開配方調用(調用, 目錄),
+            處方步驟::調用配方(調用) => self.展開配方調用(調用, 目錄, 基準目錄),
             處方步驟::加入方案(s) => {
                 self.計劃.push(計劃動作::加入方案(s.add.clone()));
                 Ok(())
@@ -441,8 +651,13 @@ impl 計劃展開器<'_> {
         }
     }
 
-    fn 展開配方調用(&mut self, 調用: &配方調用, 目錄: &配方目錄) -> anyhow::Result<()> {
-        let 已解析 = self.解析目標配方(&調用.recipe, 目錄)?;
+    fn 展開配方調用(
+        &mut self,
+        調用: &配方調用,
+        目錄: &配方目錄,
+        基準目錄: Option<&Path>,
+    ) -> anyhow::Result<()> {
+        let 已解析 = self.解析目標配方(&調用.recipe, 目錄, 基準目錄)?;
         let 說明 = &已解析.說明;
 
         // 1. 檢查預留的腳本構建欄位
@@ -492,21 +707,22 @@ impl 計劃展開器<'_> {
             }
             None => Cow::Borrowed(目錄),
         };
+        let 下級基準 = 已解析.作用域基準目錄.as_deref().or(基準目錄);
 
         // 4. 保序後序遍歷: 先展開全部依賴 (支持依賴字符串中的 {param} 佔位符)
         for 依賴模板 in &說明.recipe.dependencies {
             let 展開依賴 = 展開佔位符(依賴模板, &參數表)?;
-            self.展開步驟(&處方步驟::簡寫配方(展開依賴), &作用域目錄)?;
+            self.展開步驟(&處方步驟::簡寫配方(展開依賴), &作用域目錄, 下級基準)?;
         }
 
-        // 5. 若此配方對應具體安裝目標且尚未排入計劃, 記錄安裝動作 (按 (名片, 規則) 自動去重)
-        if let Some(名片) = 已解析.安裝目標 {
+        // 5. 若此配方對應具體安裝目標且尚未排入計劃, 記錄安裝動作 (按 (來源, 規則) 自動去重)
+        if let Some(來源) = 已解析.安裝目標 {
             if self
                 .已計劃安裝包
-                .insert((名片.clone(), 說明.install.clone()))
+                .insert((來源.clone(), 說明.install.clone()))
             {
                 self.計劃.push(計劃動作::安裝配方 {
-                    配方: 名片,
+                    來源,
                     安裝規則: 說明.install.clone(),
                 });
             }
@@ -515,7 +731,7 @@ impl 計劃展開器<'_> {
         // 6. 展開此配方自身的有序 steps (如參數化補丁)
         for 子步驟 in 說明.全部步驟() {
             let 已展開 = 子步驟.展開佔位符(&參數表)?;
-            self.展開步驟(&已展開, &作用域目錄)?;
+            self.展開步驟(&已展開, &作用域目錄, 下級基準)?;
         }
 
         self.正在展開棧.pop();
@@ -553,7 +769,7 @@ steps = [
             乾跑: true,
             ..Default::default()
         };
-        let 計劃 = assert_ok!(展開處方計劃(&處方.steps, &目錄, tmp.path(), &選項));
+        let 計劃 = assert_ok!(展開處方計劃(&處方.steps, &目錄, None, tmp.path(), &選項));
 
         let 摘要: Vec<String> = 計劃.iter().map(ToString::to_string).collect();
         assert_eq!(
@@ -602,10 +818,10 @@ dependencies = [":meta-a"]
             ..Default::default()
         };
         let 處方1 = assert_ok!(用家處方::從文本解析(r#"steps = ["alpha"]"#));
-        assert_err!(展開處方計劃(&處方1.steps, &目錄, tmp.path(), &選項));
+        assert_err!(展開處方計劃(&處方1.steps, &目錄, None, tmp.path(), &選項));
 
         let 處方2 = assert_ok!(用家處方::從文本解析(r#"steps = [":meta-a"]"#));
-        assert_err!(展開處方計劃(&處方2.steps, &目錄, tmp.path(), &選項));
+        assert_err!(展開處方計劃(&處方2.steps, &目錄, None, tmp.path(), &選項));
     }
 
     #[test]
@@ -698,7 +914,7 @@ steps = [
 ]
 "#
         ));
-        let 計劃 = assert_ok!(展開處方計劃(&處方.steps, &目錄, tmp.path(), &選項));
+        let 計劃 = assert_ok!(展開處方計劃(&處方.steps, &目錄, None, tmp.path(), &選項));
         let 摘要: Vec<String> = 計劃.iter().map(ToString::to_string).collect();
         assert_eq!(
             摘要,
@@ -716,7 +932,7 @@ steps = [
 
         // 驗證 :all 嵌套引用 :preset 與 :extra, 所有條目均唯一且無重複
         let 全量 = assert_ok!(用家處方::從文本解析(r#"steps = [":all"]"#));
-        let 全量計劃 = assert_ok!(展開處方計劃(&全量.steps, &目錄, tmp.path(), &選項));
+        let 全量計劃 = assert_ok!(展開處方計劃(&全量.steps, &目錄, None, tmp.path(), &選項));
         let 全量摘要: Vec<String> = 全量計劃.iter().map(ToString::to_string).collect();
         let 去重集合: HashSet<&String> = 全量摘要.iter().collect();
         assert_eq!(全量摘要.len(), 去重集合.len());
@@ -725,7 +941,7 @@ steps = [
 
         // 不存在的 :unknown 應報錯, 不得誤作倉庫名
         let 未知 = assert_ok!(用家處方::從文本解析(r#"steps = [":nonexistent"]"#));
-        assert_err!(展開處方計劃(&未知.steps, &目錄, tmp.path(), &選項));
+        assert_err!(展開處方計劃(&未知.steps, &目錄, None, tmp.path(), &選項));
     }
 
     #[test]
@@ -776,7 +992,7 @@ steps = [
             乾跑: true,
             ..Default::default()
         };
-        let 計劃 = assert_ok!(展開處方計劃(&處方.steps, &目錄, &下載場地, &選項));
+        let 計劃 = assert_ok!(展開處方計劃(&處方.steps, &目錄, None, &下載場地, &選項));
         let 摘要: Vec<String> = 計劃.iter().map(ToString::to_string).collect();
         // emoji 只安裝一次, 兩次參數化補丁依序執行
         assert_eq!(
@@ -818,7 +1034,7 @@ dependencies = ["special-wubi", "prelude"]
             乾跑: true,
             ..Default::default()
         };
-        let 計劃 = assert_ok!(展開處方計劃(&處方.steps, &目錄, &下載場地, &選項));
+        let 計劃 = assert_ok!(展開處方計劃(&處方.steps, &目錄, None, &下載場地, &選項));
         let 摘要: Vec<String> = 計劃.iter().map(ToString::to_string).collect();
         // rime/plum 自身不應出現在安裝計劃中; prelude 先於 special-wubi 且去重
         assert_eq!(
@@ -928,7 +1144,7 @@ steps = [
 ]
 "#
         ));
-        let 計劃 = assert_ok!(展開處方計劃(&處方.steps, &目錄, &下載場地, &選項));
+        let 計劃 = assert_ok!(展開處方計劃(&處方.steps, &目錄, None, &下載場地, &選項));
         let 摘要: Vec<String> = 計劃.iter().map(ToString::to_string).collect();
         assert_eq!(
             摘要,
@@ -942,12 +1158,186 @@ steps = [
 
         // 未收錄的裸名 (或拼寫錯誤) 應立即報錯, 不再硬編碼猜測 rime/rime-*
         let 拼錯 = assert_ok!(用家處方::從文本解析(r#"steps = ["luna-pinyn"]"#));
-        assert_err!(展開處方計劃(&拼錯.steps, &目錄, &下載場地, &選項));
+        assert_err!(展開處方計劃(&拼錯.steps, &目錄, None, &下載場地, &選項));
 
         let 未收錄分支 = assert_ok!(用家處方::從文本解析(r#"steps = ["unknown@dev"]"#));
-        assert_err!(展開處方計劃(&未收錄分支.steps, &目錄, &下載場地, &選項));
+        assert_err!(展開處方計劃(&未收錄分支.steps, &目錄, None, &下載場地, &選項));
 
         let 未收錄子倉 = assert_ok!(用家處方::從文本解析(r#"steps = ["unknown:sub"]"#));
-        assert_err!(展開處方計劃(&未收錄子倉.steps, &目錄, &下載場地, &選項));
+        assert_err!(展開處方計劃(&未收錄子倉.steps, &目錄, None, &下載場地, &選項));
+    }
+
+    #[test]
+    fn 測試本地配方_點號直接安裝與依賴展開() {
+        let tmp = tempfile::tempdir().unwrap();
+        let 工作區 = tmp.path().join("ws");
+        let 場地 = 工作場地::從工作區(工作區);
+
+        // 預備依賴包於工作區 pkg/
+        let prelude_dir = 場地.下載場地.join("rime/rime-prelude");
+        fs::create_dir_all(&prelude_dir).unwrap();
+        fs::write(prelude_dir.join("default.yaml"), "schema_list: []\n").unwrap();
+
+        // 預備本地開發中的配方目錄 (不在 pkg/ 內)
+        let 本地開發目錄 = tmp.path().join("my-local-schema");
+        fs::create_dir_all(本地開發目錄.join("opencc")).unwrap();
+        fs::write(
+            本地開發目錄.join("recipe.toml"),
+            r#"
+[recipe]
+id = "my-local"
+name = "本地試驗方案"
+dependencies = ["prelude"]
+"#,
+        )
+        .unwrap();
+        fs::write(
+            本地開發目錄.join("my_local.schema.yaml"),
+            "schema:\n  schema_id: my_local\n",
+        )
+        .unwrap();
+        fs::write(本地開發目錄.join("opencc/custom.json"), "{}").unwrap();
+
+        let 處方 = assert_ok!(用家處方::從文本解析(r#"steps = ["."]"#));
+        let 選項 = 處方執行選項 {
+            不下載: true,
+            乾跑: false,
+            本地配方目錄: Some(本地開發目錄.clone()),
+            ..Default::default()
+        };
+
+        let 結果 = assert_ok!(執行處方(&處方, Some(&本地開發目錄), &場地, &選項));
+        assert_eq!(結果.已安裝配方數, 2);
+        // 依賴 prelude 先安裝, 本地目錄文件隨後安裝入工作區 src/ 與 stage/
+        assert!(場地.源碼場地.join("default.yaml").exists());
+        assert!(場地.源碼場地.join("my_local.schema.yaml").exists());
+        assert!(場地.整備場地.join("opencc/custom.json").exists());
+        assert!(!場地.源碼場地.join("recipe.toml").exists());
+    }
+
+    #[test]
+    fn 測試本地子配方_裸冒號自動探測與點號冒號等價() {
+        let tmp = tempfile::tempdir().unwrap();
+        let 工作區 = tmp.path().join("ws");
+        let 場地 = 工作場地::從工作區(工作區);
+
+        let emoji_local = tmp.path().join("rime-emoji");
+        fs::create_dir_all(&emoji_local).unwrap();
+        fs::write(emoji_local.join("emoji_suggestion.yaml"), "patch: {}\n").unwrap();
+        // 同時放置 customize.recipe.toml 與 catalog.toml, 驗證 <name>.recipe.toml 優先
+        fs::write(
+            emoji_local.join("customize.recipe.toml"),
+            r#"
+[recipe]
+id = "customize"
+name = "本地掛載繪文字"
+dependencies = ["."]
+
+[params]
+schema = { default = "luna_pinyin" }
+
+[[steps]]
+patch = { config = "{schema}", key = "__include", value = "emoji_suggestion:/patch" }
+"#,
+        )
+        .unwrap();
+        fs::write(
+            emoji_local.join("catalog.toml"),
+            r#"
+[recipes.customize]
+dependencies = ["prelude"]
+"#,
+        )
+        .unwrap();
+
+        let 規範目錄 = fs::canonicalize(&emoji_local).unwrap();
+        let 預期 = vec![
+            format!("install {}", 規範目錄.display()),
+            "patch luna_pinyin __include emoji_suggestion:/patch".to_string(),
+        ];
+
+        // 1. 裸冒號 :customize (經由本地配方自動探測)
+        let 處方1 = assert_ok!(用家處方::從文本解析(r#"steps = [":customize"]"#));
+        let 選項1 = 處方執行選項 {
+            不下載: true,
+            乾跑: true,
+            本地配方目錄: Some(emoji_local.clone()),
+            ..Default::default()
+        };
+        let 結果1 = assert_ok!(執行處方(&處方1, Some(&emoji_local), &場地, &選項1));
+        let 摘要1: Vec<String> = 結果1.計劃.iter().map(ToString::to_string).collect();
+        assert_eq!(摘要1, 預期);
+
+        // 2. 顯式 .:customize (無須開啓自動探測亦可生效)
+        let 處方2 = assert_ok!(用家處方::從文本解析(r#"steps = [".:customize"]"#));
+        let 選項2 = 處方執行選項 {
+            不下載: true,
+            乾跑: true,
+            本地配方目錄: None,
+            ..Default::default()
+        };
+        let 結果2 = assert_ok!(執行處方(&處方2, Some(&emoji_local), &場地, &選項2));
+        let 摘要2: Vec<String> = 結果2.計劃.iter().map(ToString::to_string).collect();
+        assert_eq!(摘要2, 預期);
+    }
+
+    #[test]
+    fn 測試當前目錄_catalog_toml_自動疊加與跨目錄本地路徑引用() {
+        let tmp = tempfile::tempdir().unwrap();
+        let 工作區 = tmp.path().join("ws");
+        let 場地 = 工作場地::從工作區(工作區);
+
+        // 構造本地 plum 目錄 (含 catalog.toml 與同級子包 ./local-sub)
+        let plum_local = tmp.path().join("plum");
+        let local_sub = plum_local.join("local-sub");
+        fs::create_dir_all(&local_sub).unwrap();
+        fs::write(local_sub.join("sub.yaml"), "sub: true\n").unwrap();
+        fs::write(
+            plum_local.join("catalog.toml"),
+            r#"
+[recipes.local-sub]
+name = "本地子包"
+source = "./local-sub"
+
+[recipes.extra]
+name = "本地擴展集"
+dependencies = ["prelude", "local-sub"]
+"#,
+        )
+        .unwrap();
+
+        let 規範子包 = fs::canonicalize(&local_sub).unwrap();
+
+        // 1. 身處 plum 目錄下直接執行 :extra -> 自動載入 ./catalog.toml
+        let 處方1 = assert_ok!(用家處方::從文本解析(r#"steps = [":extra"]"#));
+        let 選項1 = 處方執行選項 {
+            不下載: true,
+            乾跑: true,
+            本地配方目錄: Some(plum_local.clone()),
+            ..Default::default()
+        };
+        let 結果1 = assert_ok!(執行處方(&處方1, Some(&plum_local), &場地, &選項1));
+        let 摘要1: Vec<String> = 結果1.計劃.iter().map(ToString::to_string).collect();
+        assert_eq!(
+            摘要1,
+            vec![
+                "install rime/rime-prelude".to_string(),
+                format!("install {}", 規範子包.display()),
+            ]
+        );
+
+        // 2. 在隔壁目錄用 ../plum:extra 跨目錄引用 -> 同樣正確解析 ./local-sub
+        let 隔壁目錄 = tmp.path().join("other");
+        fs::create_dir_all(&隔壁目錄).unwrap();
+        let 處方2 = assert_ok!(用家處方::從文本解析(r#"steps = ["../plum:extra"]"#));
+        let 選項2 = 處方執行選項 {
+            不下載: true,
+            乾跑: true,
+            本地配方目錄: None,
+            ..Default::default()
+        };
+        let 結果2 = assert_ok!(執行處方(&處方2, Some(&隔壁目錄), &場地, &選項2));
+        let 摘要2: Vec<String> = 結果2.計劃.iter().map(ToString::to_string).collect();
+        assert_eq!(摘要2, 摘要1);
     }
 }

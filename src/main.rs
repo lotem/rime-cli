@@ -2,9 +2,10 @@ use std::path::PathBuf;
 use structopt::StructOpt;
 
 use rime::{
-    frontend, get_rime, 下載參數, 加入輸入方案列表, 工作場地, 展開家目錄, 展開處方計劃, 執行處方,
-    測試輸入法固件, 用家處方, 處方步驟, 製備輸入法固件, 計劃動作, 設置引擎構建與整備參數,
-    處方執行選項, 選擇輸入方案, 配置補丁, 配方目錄, 部署輸入法固件, 默認工作區, 顯式場地標記,
+    frontend, get_rime, 下載參數, 加入輸入方案列表, 安裝源, 工作場地, 展開家目錄, 展開處方計劃,
+    執行處方, 測試輸入法固件, 用家處方, 處方步驟, 製備輸入法固件, 計劃動作,
+    設置引擎構建與整備參數, 處方執行選項, 選擇輸入方案, 載入處方目錄, 配置補丁,
+    部署輸入法固件, 默認工作區, 顯式場地標記,
 };
 
 #[derive(Debug, StructOpt)]
@@ -182,7 +183,7 @@ enum 子命令 {
     Build,
     /// 部署輸入法固件到目標位置
     Deploy,
-    /// 下載配方包與其傳遞依賴 (支持 :preset, repo:name 等配方引用)
+    /// 下載配方包與其傳遞依賴 (支持 :preset, repo:name 及本地配方)
     Download {
         /// 要下載的配方包
         recipes: Vec<String>,
@@ -200,7 +201,7 @@ enum 子命令 {
         #[structopt(flatten)]
         下載選項: 下載選項,
     },
-    /// 安裝配方及其依賴 (依賴先於自身, 自動去重; 支持 :preset, repo:name 等配方引用)
+    /// 安裝配方及其依賴 (依賴先於自身, 自動去重; 支持 :preset, repo:name, ., .:name 等)
     Install {
         /// 跳過下載步驟, 直接從本地緩存倉庫安裝
         #[structopt(long = "no-download")]
@@ -343,8 +344,10 @@ fn main() -> anyhow::Result<()> {
                 不下載,
                 乾跑,
                 下載參數: 下載參數::from(&下載選項),
+                本地配方目錄: None,
             };
-            let 結果 = 執行處方(&處方, 處方文件.parent(), &生效場地, &選項)?;
+            let 處方所在目錄 = 處方文件.parent().filter(|p| !p.as_os_str().is_empty());
+            let 結果 = 執行處方(&處方, 處方所在目錄, &生效場地, &選項)?;
             if 乾跑 {
                 for (序號, 動作) in 結果.計劃.iter().enumerate() {
                     println!("{:>2}. {}", 序號 + 1, 動作);
@@ -398,17 +401,32 @@ fn main() -> anyhow::Result<()> {
             部署輸入法固件(&場地.整備場地, &目標場地)?;
         }
         子命令::Download { recipes, 下載選項 } => {
-            let 目錄 = 配方目錄::內置默認();
-            let 步驟列表: Vec<處方步驟> = recipes.into_iter().map(處方步驟::簡寫配方).collect();
+            let 當前目錄 = std::env::current_dir().ok();
             let 選項 = 處方執行選項 {
                 不下載: false,
                 乾跑: false,
                 下載參數: 下載參數::from(&下載選項),
+                本地配方目錄: 當前目錄.clone(),
             };
-            let 計劃 = 展開處方計劃(&步驟列表, &目錄, &場地.下載場地, &選項)?;
+            let 目錄 = 載入處方目錄(
+                &用家處方::default(),
+                當前目錄.as_deref(),
+                &場地.下載場地,
+                &選項,
+            )?;
+            let 步驟列表: Vec<處方步驟> = recipes.into_iter().map(處方步驟::簡寫配方).collect();
+            let 計劃 = 展開處方計劃(&步驟列表, &目錄, 當前目錄.as_deref(), &場地.下載場地, &選項)?;
             let 已下載數 = 計劃
                 .iter()
-                .filter(|a| matches!(a, 計劃動作::安裝配方 { .. }))
+                .filter(|a| {
+                    matches!(
+                        a,
+                        計劃動作::安裝配方 {
+                            來源: 安裝源::配方名片(_),
+                            ..
+                        }
+                    )
+                })
                 .count();
             if 已下載數 > 0 {
                 log::info!("配方包下載完畢 (共 {} 份配方)", 已下載數);
@@ -428,6 +446,7 @@ fn main() -> anyhow::Result<()> {
             recipes,
             下載選項,
         } => {
+            let 當前目錄 = std::env::current_dir().ok();
             let 處方 = 用家處方 {
                 steps: recipes.into_iter().map(處方步驟::簡寫配方).collect(),
                 ..Default::default()
@@ -436,8 +455,9 @@ fn main() -> anyhow::Result<()> {
                 不下載,
                 乾跑,
                 下載參數: 下載參數::from(&下載選項),
+                本地配方目錄: 當前目錄.clone(),
             };
-            let 結果 = 執行處方(&處方, None, &場地, &選項)?;
+            let 結果 = 執行處方(&處方, 當前目錄.as_deref(), &場地, &選項)?;
             if 乾跑 {
                 for (序號, 動作) in 結果.計劃.iter().enumerate() {
                     println!("{:>2}. {}", 序號 + 1, 動作);

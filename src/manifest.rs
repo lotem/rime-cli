@@ -16,27 +16,59 @@ lazy_static! {
         Regex::new(r"\{([A-Za-z0-9_\-\u{4E00}-\u{9FFF}]+)\}").expect("佔位符正則表達式有效");
 }
 
+fn 跳過盤符前綴偏移(文本: &str) -> usize {
+    let bytes = 文本.as_bytes();
+    if bytes.len() >= 3
+        && bytes[0].is_ascii_alphabetic()
+        && bytes[1] == b':'
+        && (bytes[2] == b'/' || bytes[2] == b'\\')
+    {
+        2
+    } else {
+        0
+    }
+}
+
+/// 判斷引用文本是否顯式指向本地文件系統路徑 (`.`, `./...`, `../...`, `/...`, `~...`, `C:\...`)
+pub fn 是本地路徑引用(文本: &str) -> bool {
+    let t = 文本.trim();
+    t == "."
+        || t == ".."
+        || t.starts_with("./")
+        || t.starts_with(".\\")
+        || t.starts_with("../")
+        || t.starts_with("..\\")
+        || t.starts_with('/')
+        || t.starts_with('\\')
+        || t == "~"
+        || t.starts_with("~/")
+        || t.starts_with("~\\")
+        || 跳過盤符前綴偏移(t) > 0
+}
+
 /// 解析後的配方引用 (`[repo]:<name>` 統一語法)
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum 配方引用 {
-    /// 僅查當前生效目錄 (如 `:preset`, `:extra`, `:all`)
+    /// 僅查當前生效目錄或本地配方文件 `<name>.recipe.toml` (如 `:preset`, `:extra`, `:customize`)
     目錄配方(String),
-    /// 指定倉庫內的命名子配方或倉庫目錄條目 (如 `rime/plum:extra`, `emoji:customize`, `lotem/rime-forge@dev:full`)
+    /// 指定倉庫或本地目錄內的命名子配方/目錄條目 (如 `rime/plum:extra`, `emoji:customize`, `.:extra`, `../plum:extra`)
     倉庫子配方 { 倉庫: String, 名稱: String },
-    /// 普通配方簡寫或完整配方名片 (如 `prelude`, `luna-pinyin`, `lotem/rime-octagram-data@hant`)
+    /// 普通配方簡寫, 完整配方名片或本地路徑 (如 `prelude`, `lotem/rime-octagram-data@hant`, `.`, `./my-pkg`)
     名稱或倉庫(String),
 }
 
 impl 配方引用 {
-    /// 解析 `[repo]:<name>`, 目錄簡寫或完整配方名片
+    /// 解析 `[repo]:<name>`, 目錄簡寫, 本地路徑或完整配方名片
     pub fn 解析(原始: &str) -> anyhow::Result<Self> {
         let 文本 = 原始.trim();
         if 文本.is_empty() {
             bail!("配方引用不能爲空");
         }
-        if let Some((左側, 右側)) = 文本.split_once(':') {
-            let 倉庫 = 左側.trim();
-            let 名稱 = 右側.trim();
+        let 起始偏移 = 跳過盤符前綴偏移(文本);
+        if let Some(相對位置) = 文本[起始偏移..].find(':') {
+            let 冒號位置 = 起始偏移 + 相對位置;
+            let 倉庫 = 文本[..冒號位置].trim();
+            let 名稱 = 文本[冒號位置 + 1..].trim();
             if 名稱.is_empty() {
                 bail!("無效的配方引用 [{}]: 冒號後缺少配方名", 原始);
             }
@@ -662,6 +694,46 @@ patch = { config = "{schema}", key = "grammar", value = "{__include: grammar:/{v
             assert_ok!(配方引用::解析("lotem/rime-octagram-data@hant")),
             配方引用::名稱或倉庫("lotem/rime-octagram-data@hant".into())
         );
+
+        // 本地目錄路徑與 Windows 盤符路徑
+        assert_eq!(
+            assert_ok!(配方引用::解析(".")),
+            配方引用::名稱或倉庫(".".into())
+        );
+        assert_eq!(
+            assert_ok!(配方引用::解析(".:extra")),
+            配方引用::倉庫子配方 {
+                倉庫: ".".into(),
+                名稱: "extra".into(),
+            }
+        );
+        assert_eq!(
+            assert_ok!(配方引用::解析("../plum:extra")),
+            配方引用::倉庫子配方 {
+                倉庫: "../plum".into(),
+                名稱: "extra".into(),
+            }
+        );
+        assert_eq!(
+            assert_ok!(配方引用::解析(r"C:\src\rime-emoji")),
+            配方引用::名稱或倉庫(r"C:\src\rime-emoji".into())
+        );
+        assert_eq!(
+            assert_ok!(配方引用::解析(r"C:\src\rime-emoji:customize")),
+            配方引用::倉庫子配方 {
+                倉庫: r"C:\src\rime-emoji".into(),
+                名稱: "customize".into(),
+            }
+        );
+        assert!(是本地路徑引用("."));
+        assert!(是本地路徑引用("./foo"));
+        assert!(是本地路徑引用("../plum"));
+        assert!(是本地路徑引用("/tmp/plum"));
+        assert!(是本地路徑引用("~/src/plum"));
+        assert!(是本地路徑引用(r"C:\src\plum"));
+        assert!(!是本地路徑引用("prelude"));
+        assert!(!是本地路徑引用("rime/rime-prelude"));
+        assert!(!是本地路徑引用("lotem/rime-octagram-data@hant"));
 
         // 非法輸入應報錯
         assert_err!(配方引用::解析(""));
