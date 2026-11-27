@@ -2,14 +2,22 @@ use std::path::PathBuf;
 use structopt::StructOpt;
 
 use rime::{
-    frontend, get_rime, 下載參數, 加入輸入方案列表, 工作場地, 展開處方計劃, 執行處方,
+    frontend, get_rime, 下載參數, 加入輸入方案列表, 工作場地, 展開家目錄, 展開處方計劃, 執行處方,
     測試輸入法固件, 用家處方, 處方步驟, 製備輸入法固件, 計劃動作, 設置引擎構建與整備參數,
-    處方執行選項, 選擇輸入方案, 配置補丁, 配方目錄, 部署輸入法固件, 顯式場地標記,
+    處方執行選項, 選擇輸入方案, 配置補丁, 配方目錄, 部署輸入法固件, 默認工作區, 顯式場地標記,
 };
 
 #[derive(Debug, StructOpt)]
 struct 場地參數 {
-    /// 配方包下載緩存目錄 (默認 pkg)
+    /// 工作區根目錄 (默認 ~/.rime; 下設 pkg, src, stage, target 四個場地)
+    #[structopt(
+        long = "workspace",
+        env = "RIME_WORKSPACE",
+        value_name = "DIR",
+        global = true
+    )]
+    工作區: Option<PathBuf>,
+    /// 配方包下載緩存目錄 (默認 <RIME_WORKSPACE>/pkg)
     #[structopt(
         long = "download-dir",
         env = "DOWNLOAD_DIR",
@@ -17,7 +25,7 @@ struct 場地參數 {
         global = true
     )]
     下載場地: Option<PathBuf>,
-    /// 編譯期源文件目錄 (默認 src)
+    /// 編譯期源文件目錄 (默認 <RIME_WORKSPACE>/src)
     #[structopt(
         long = "source-dir",
         env = "SOURCE_DIR",
@@ -25,7 +33,7 @@ struct 場地參數 {
         global = true
     )]
     源碼場地: Option<PathBuf>,
-    /// 運行時產物整備目錄 (默認 stage)
+    /// 運行時產物整備目錄 (默認 <RIME_WORKSPACE>/stage)
     #[structopt(
         long = "staging-dir",
         env = "STAGING_DIR",
@@ -33,7 +41,7 @@ struct 場地參數 {
         global = true
     )]
     整備場地: Option<PathBuf>,
-    /// 部署目標目錄 (優先級高於 --frontend; 默認 target)
+    /// 部署目標目錄 (優先級高於 --frontend; 默認 <RIME_WORKSPACE>/target)
     #[structopt(
         long = "target-dir",
         env = "TARGET_DIR",
@@ -54,6 +62,10 @@ struct 場地參數 {
 impl 場地參數 {
     fn 顯式標記(&self) -> 顯式場地標記 {
         顯式場地標記 {
+            工作區: self
+                .工作區
+                .as_ref()
+                .is_some_and(|p| !p.as_os_str().is_empty()),
             下載場地: self
                 .下載場地
                 .as_ref()
@@ -72,26 +84,29 @@ impl 場地參數 {
 
 impl From<&場地參數> for 工作場地 {
     fn from(參數: &場地參數) -> Self {
-        let 默認 = 工作場地::default();
-        Self {
-            下載場地: 參數
-                .下載場地
-                .clone()
-                .filter(|p| !p.as_os_str().is_empty())
-                .unwrap_or(默認.下載場地),
-            源碼場地: 參數
-                .源碼場地
-                .clone()
-                .filter(|p| !p.as_os_str().is_empty())
-                .unwrap_or(默認.源碼場地),
-            整備場地: 參數
-                .整備場地
-                .clone()
-                .filter(|p| !p.as_os_str().is_empty())
-                .unwrap_or(默認.整備場地),
-            目標場地: 參數.目標場地.clone(),
-            前端: 參數.前端.clone(),
+        let 工作區 = 參數
+            .工作區
+            .as_deref()
+            .filter(|p| !p.as_os_str().is_empty())
+            .map(展開家目錄)
+            .unwrap_or_else(默認工作區);
+        let mut 場地 = 工作場地::從工作區(工作區);
+        if let Some(p) = 參數.下載場地.as_deref().filter(|p| !p.as_os_str().is_empty()) {
+            場地.下載場地 = 展開家目錄(p);
         }
+        if let Some(p) = 參數.源碼場地.as_deref().filter(|p| !p.as_os_str().is_empty()) {
+            場地.源碼場地 = 展開家目錄(p);
+        }
+        if let Some(p) = 參數.整備場地.as_deref().filter(|p| !p.as_os_str().is_empty()) {
+            場地.整備場地 = 展開家目錄(p);
+        }
+        場地.目標場地 = 參數
+            .目標場地
+            .as_deref()
+            .filter(|p| !p.as_os_str().is_empty())
+            .map(展開家目錄);
+        場地.前端 = 參數.前端.clone();
+        場地
     }
 }
 
@@ -176,7 +191,7 @@ enum 子命令 {
     },
     /// 查詢當前工作區場地變量與已探測的本地前端
     Env {
-        /// 僅查詢指定變量的值 (可選: DOWNLOAD_DIR, SOURCE_DIR, STAGING_DIR, TARGET_DIR, RIME_FRONTEND, DETECTED_FRONTENDS)
+        /// 僅查詢指定變量的值 (可選: RIME_WORKSPACE, DOWNLOAD_DIR, SOURCE_DIR, STAGING_DIR, TARGET_DIR, RIME_FRONTEND, DETECTED_FRONTENDS)
         vars: Vec<String>,
     },
     /// 更新引擎庫
@@ -263,6 +278,7 @@ fn 輸出環境信息(場地: &工作場地, vars: &[String]) -> anyhow::Result<
     };
 
     let 全部條目 = [
+        ("RIME_WORKSPACE", 場地.工作區.display().to_string()),
         ("DOWNLOAD_DIR", 場地.下載場地.display().to_string()),
         ("SOURCE_DIR", 場地.源碼場地.display().to_string()),
         ("STAGING_DIR", 場地.整備場地.display().to_string()),
@@ -286,7 +302,7 @@ fn 輸出環境信息(場地: &工作場地, vars: &[String]) -> anyhow::Result<
             println!("{值}");
         } else {
             anyhow::bail!(
-                "未知的環境變量名: {} (可選: DOWNLOAD_DIR, SOURCE_DIR, STAGING_DIR, TARGET_DIR, RIME_FRONTEND, DETECTED_FRONTENDS)",
+                "未知的環境變量名: {} (可選: RIME_WORKSPACE, DOWNLOAD_DIR, SOURCE_DIR, STAGING_DIR, TARGET_DIR, RIME_FRONTEND, DETECTED_FRONTENDS)",
                 請求變量
             );
         }

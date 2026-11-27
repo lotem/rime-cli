@@ -6,7 +6,7 @@ use std::collections::BTreeMap;
 use std::fs;
 use std::path::{Path, PathBuf};
 
-use crate::工作場地;
+use crate::{展開家目錄, 工作場地};
 
 const 內置目錄原文: &str = include_str!("default_catalog.toml");
 
@@ -352,6 +352,8 @@ impl 配方目錄 {
 #[serde(deny_unknown_fields)]
 pub struct 場地配置檔 {
     #[serde(default)]
+    pub workspace: Option<PathBuf>,
+    #[serde(default)]
     pub download_dir: Option<PathBuf>,
     #[serde(default)]
     pub source_dir: Option<PathBuf>,
@@ -367,19 +369,42 @@ impl 場地配置檔 {
     /// 以當前配置檔作爲默認基線, 保留用家在命令行或環境變量中顯式指定的場地設定
     pub fn 套用至(&self, 基準: &工作場地, 顯式覆蓋: &顯式場地標記) -> 工作場地 {
         let mut 結果 = 基準.clone();
+        if !顯式覆蓋.工作區 {
+            if let Some(ref p) = self.workspace {
+                if !p.as_os_str().is_empty() {
+                    let 新工作區 = 展開家目錄(p);
+                    結果.工作區 = 新工作區.clone();
+                    if !顯式覆蓋.下載場地 {
+                        結果.下載場地 = 新工作區.join("pkg");
+                    }
+                    if !顯式覆蓋.源碼場地 {
+                        結果.源碼場地 = 新工作區.join("src");
+                    }
+                    if !顯式覆蓋.整備場地 {
+                        結果.整備場地 = 新工作區.join("stage");
+                    }
+                }
+            }
+        }
         if !顯式覆蓋.下載場地 {
             if let Some(ref p) = self.download_dir {
-                結果.下載場地 = 展開家目錄(p);
+                if !p.as_os_str().is_empty() {
+                    結果.下載場地 = 展開家目錄(p);
+                }
             }
         }
         if !顯式覆蓋.源碼場地 {
             if let Some(ref p) = self.source_dir {
-                結果.源碼場地 = 展開家目錄(p);
+                if !p.as_os_str().is_empty() {
+                    結果.源碼場地 = 展開家目錄(p);
+                }
             }
         }
         if !顯式覆蓋.整備場地 {
             if let Some(ref p) = self.staging_dir {
-                結果.整備場地 = 展開家目錄(p);
+                if !p.as_os_str().is_empty() {
+                    結果.整備場地 = 展開家目錄(p);
+                }
             }
         }
         if 結果
@@ -414,6 +439,7 @@ impl 場地配置檔 {
 /// 標記哪些目錄場地已由命令行或環境變量顯式指定 (避免被 `user.toml` profile 覆蓋)
 #[derive(Debug, Clone, Copy, Default)]
 pub struct 顯式場地標記 {
+    pub 工作區: bool,
     pub 下載場地: bool,
     pub 源碼場地: bool,
     pub 整備場地: bool,
@@ -482,27 +508,6 @@ pub fn 展開佔位符(模板: &str, 參數表: &BTreeMap<String, String>) -> an
         bail!("模板 [{}] 中引用了未定義的參數: {}", 模板, 紐);
     }
     Ok(展開結果.into_owned())
-}
-
-fn 展開家目錄(路徑: &Path) -> PathBuf {
-    let Some(文本) = 路徑.to_str() else {
-        return 路徑.to_path_buf();
-    };
-    let 剩餘 = if 文本 == "~" {
-        ""
-    } else if let Some(rest) = 文本.strip_prefix("~/").or_else(|| 文本.strip_prefix("~\\")) {
-        rest
-    } else {
-        return 路徑.to_path_buf();
-    };
-    let 家目錄 = std::env::var_os("HOME")
-        .filter(|v| !v.is_empty())
-        .or_else(|| std::env::var_os("USERPROFILE").filter(|v| !v.is_empty()));
-    match 家目錄 {
-        Some(home) if 剩餘.is_empty() => PathBuf::from(home),
-        Some(home) => PathBuf::from(home).join(剩餘),
-        None => 路徑.to_path_buf(),
-    }
 }
 
 #[cfg(test)]
@@ -716,12 +721,9 @@ source = "lotem/rime-my-pkg"
 
     #[test]
     fn 測試配置檔套用與顯式覆蓋優先級() {
-        let 基準 = 工作場地 {
-            目標場地: None,
-            前端: None,
-            ..Default::default()
-        };
+        let 基準 = 工作場地::從工作區(PathBuf::from("/base/rime"));
         let 配置檔 = 場地配置檔 {
+            workspace: Some(PathBuf::from("/profile/ws")),
             download_dir: Some(PathBuf::from("custom_pkg")),
             target_dir: Some(PathBuf::from("/custom/target")),
             frontend: Some("squirrel".into()),
@@ -730,14 +732,33 @@ source = "lotem/rime-my-pkg"
         let 結果 = 配置檔.套用至(
             &基準,
             &顯式場地標記 {
+                工作區: false,
                 下載場地: true,
                 源碼場地: false,
                 整備場地: false,
             },
         );
-        // 顯式下載場地不受覆蓋, 未顯式指定的 target_dir 與 frontend 生效
-        assert_eq!(結果.下載場地, PathBuf::from("pkg"));
+        // 顯式下載場地不受覆蓋; profile.workspace 聯動更新未顯式指定的源碼與整備場地
+        assert_eq!(結果.工作區, PathBuf::from("/profile/ws"));
+        assert_eq!(結果.下載場地, PathBuf::from("/base/rime/pkg"));
+        assert_eq!(結果.源碼場地, PathBuf::from("/profile/ws/src"));
+        assert_eq!(結果.整備場地, PathBuf::from("/profile/ws/stage"));
         assert_eq!(結果.目標場地, Some(PathBuf::from("/custom/target")));
         assert_eq!(結果.前端.as_deref(), Some("squirrel"));
+
+        // 顯式指定 workspace 時不受 profile.workspace 覆蓋
+        let 結果2 = 配置檔.套用至(
+            &基準,
+            &顯式場地標記 {
+                工作區: true,
+                下載場地: false,
+                源碼場地: false,
+                整備場地: false,
+            },
+        );
+        assert_eq!(結果2.工作區, PathBuf::from("/base/rime"));
+        assert_eq!(結果2.下載場地, PathBuf::from("custom_pkg"));
+        assert_eq!(結果2.源碼場地, PathBuf::from("/base/rime/src"));
+        assert_eq!(結果2.整備場地, PathBuf::from("/base/rime/stage"));
     }
 }

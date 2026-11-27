@@ -1,4 +1,4 @@
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 pub mod deploy;
 pub mod download;
@@ -27,9 +27,53 @@ pub use rime_levers::{
     配置補丁,
 };
 
+pub(crate) fn 用戶家目錄() -> Option<PathBuf> {
+    #[cfg(windows)]
+    {
+        std::env::var_os("USERPROFILE")
+            .filter(|v| !v.is_empty())
+            .or_else(|| std::env::var_os("HOME").filter(|v| !v.is_empty()))
+            .map(PathBuf::from)
+    }
+    #[cfg(not(windows))]
+    {
+        std::env::var_os("HOME")
+            .filter(|v| !v.is_empty())
+            .or_else(|| std::env::var_os("USERPROFILE").filter(|v| !v.is_empty()))
+            .map(PathBuf::from)
+    }
+}
+
+/// 展開路徑開頭的 `~` 爲當前用戶家目錄
+pub fn 展開家目錄(路徑: &Path) -> PathBuf {
+    let Some(文本) = 路徑.to_str() else {
+        return 路徑.to_path_buf();
+    };
+    let 剩餘 = if 文本 == "~" {
+        ""
+    } else if let Some(rest) = 文本.strip_prefix("~/").or_else(|| 文本.strip_prefix("~\\")) {
+        rest
+    } else {
+        return 路徑.to_path_buf();
+    };
+    match 用戶家目錄() {
+        Some(home) if 剩餘.is_empty() => home,
+        Some(home) => home.join(剩餘),
+        None => 路徑.to_path_buf(),
+    }
+}
+
+/// 全局默認工作區 (`~/.rime`; 若環境中無家目錄變量則回退至 `.rime`)
+pub fn 默認工作區() -> PathBuf {
+    用戶家目錄()
+        .map(|home| home.join(".rime"))
+        .unwrap_or_else(|| PathBuf::from(".rime"))
+}
+
 /// 四場地工作區配置 (下載緩存, 編譯源碼, 運行時整備, 部署目標)
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct 工作場地 {
+    pub 工作區: PathBuf,
     pub 下載場地: PathBuf,
     pub 源碼場地: PathBuf,
     pub 整備場地: PathBuf,
@@ -37,20 +81,20 @@ pub struct 工作場地 {
     pub 前端: Option<String>,
 }
 
-impl Default for 工作場地 {
-    fn default() -> Self {
+impl 工作場地 {
+    /// 以指定工作區爲根, 建立標準四場地佈局 (`<workspace>/{pkg,src,stage,target}`)
+    pub fn 從工作區(工作區: PathBuf) -> Self {
         Self {
-            下載場地: PathBuf::from("pkg"),
-            源碼場地: PathBuf::from("src"),
-            整備場地: PathBuf::from("stage"),
+            下載場地: 工作區.join("pkg"),
+            源碼場地: 工作區.join("src"),
+            整備場地: 工作區.join("stage"),
+            工作區,
             目標場地: None,
             前端: None,
         }
     }
-}
 
-impl 工作場地 {
-    /// 按優先級解析最終部署目標: 顯式 TARGET_DIR > RIME_FRONTEND > 默認 target
+    /// 按優先級解析最終部署目標: 顯式 TARGET_DIR > RIME_FRONTEND > `<RIME_WORKSPACE>/target`
     pub fn 解析部署目標(&self) -> anyhow::Result<(PathBuf, Option<前端類型>)> {
         let 顯式目標 = self.目標場地.as_ref().filter(|p| !p.as_os_str().is_empty());
         let 前端文本 = self
@@ -76,7 +120,13 @@ impl 工作場地 {
             return Ok((信息.用戶目錄, Some(信息.類型)));
         }
 
-        Ok((PathBuf::from("target"), None))
+        Ok((self.工作區.join("target"), None))
+    }
+}
+
+impl Default for 工作場地 {
+    fn default() -> Self {
+        Self::從工作區(默認工作區())
     }
 }
 
@@ -86,24 +136,36 @@ mod tests {
     use claims::{assert_err, assert_ok};
 
     fn 測試場地(目標場地: Option<PathBuf>, 前端: Option<&str>) -> 工作場地 {
-        工作場地 {
-            目標場地,
-            前端: 前端.map(str::to_string),
-            ..Default::default()
-        }
+        let mut 場地 = 工作場地::從工作區(PathBuf::from("/tmp/rime-ws"));
+        場地.目標場地 = 目標場地;
+        場地.前端 = 前端.map(str::to_string);
+        場地
+    }
+
+    #[test]
+    fn 測試全局默認工作區與場地派生() {
+        let 默認 = 工作場地::default();
+        let 根 = 默認工作區();
+        assert_eq!(默認.工作區, 根);
+        assert_eq!(默認.下載場地, 根.join("pkg"));
+        assert_eq!(默認.源碼場地, 根.join("src"));
+        assert_eq!(默認.整備場地, 根.join("stage"));
+        let (目標, 前端) = assert_ok!(默認.解析部署目標());
+        assert_eq!(目標, 根.join("target"));
+        assert_eq!(前端, None);
     }
 
     #[test]
     fn 測試目標場地優先級與空值回退() {
-        // 1. 未指定目標與前端時回退至默認 target
+        // 1. 未指定目標與前端時回退至 `<工作區>/target`
         let (目錄, 前端) = assert_ok!(測試場地(None, None).解析部署目標());
-        assert_eq!(目錄, PathBuf::from("target"));
+        assert_eq!(目錄, PathBuf::from("/tmp/rime-ws/target"));
         assert_eq!(前端, None);
 
         // 2. 空字符串視同未設置
         let (目錄, 前端) =
             assert_ok!(測試場地(Some(PathBuf::from("")), Some("   ")).解析部署目標());
-        assert_eq!(目錄, PathBuf::from("target"));
+        assert_eq!(目錄, PathBuf::from("/tmp/rime-ws/target"));
         assert_eq!(前端, None);
 
         // 3. 顯式 TARGET_DIR 優先級高於 --frontend

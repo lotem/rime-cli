@@ -19,11 +19,12 @@
 
 ## 項目架構約定
 
-- **四場地管線** (`main.rs` 全局場地參數):
-  - `DOWNLOAD_DIR` (`--download-dir`, 默認 `pkg`): 配方包 Git 倉庫本地緩存.
-  - `SOURCE_DIR` (`--source-dir`, 默認 `src`): 編譯期源文件 (`*.yaml`, 非文檔 `*.txt`).
-  - `STAGING_DIR` (`--staging-dir`, 默認 `stage`): 運行時資產與構建整備目錄 (`build/`, `*.gram`, `rime.lua`, `opencc/`, `lua/`).
-  - `TARGET_DIR` (`--target-dir`, 默認 `target`): 最終部署目標目錄.
+- **工作區與四場地管線** (`main.rs` 全局場地參數):
+  - `RIME_WORKSPACE` (`--workspace`, 默認 `~/.rime`): 全局工作區根路徑, 下設以下四個場地.
+  - `DOWNLOAD_DIR` (`--download-dir`, 默認 `<RIME_WORKSPACE>/pkg`): 配方包 Git 倉庫本地緩存.
+  - `SOURCE_DIR` (`--source-dir`, 默認 `<RIME_WORKSPACE>/src`): 編譯期源文件 (`*.yaml`, 非文檔 `*.txt`).
+  - `STAGING_DIR` (`--staging-dir`, 默認 `<RIME_WORKSPACE>/stage`): 運行時資產與構建整備目錄 (`build/`, `*.gram`, `rime.lua`, `opencc/`, `lua/`).
+  - `TARGET_DIR` (`--target-dir`, 默認 `<RIME_WORKSPACE>/target`): 最終部署目標目錄 (或由 `--frontend` 指向前端 Rime 用戶文件夾).
 - **防呆原則**: 操作 `pkg/` 下的本地 Git 倉庫時, 不得靜默覆蓋用家的未提交修改, 同名未追蹤文件或分叉的本地提交; 優先先做工作區校驗與 `CheckoutBuilder::safe()` 檢出, 再更新分支引用與 `HEAD`.
 - **日誌輸出**: 業務代碼避免隨意使用 `println!`, 統一通過 `log::debug!` / `log::info!` / `log::warn!` 輸出 (文本交互界面除外).
 
