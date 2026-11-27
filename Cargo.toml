@@ -3,6 +3,10 @@ name = "rime-cli"
 version = "0.1.0"
 edition = "2021"
 
+[lib]
+name = "rime"
+path = "src/lib.rs"
+
 [[bin]]
 name = "rime"
 path = "src/main.rs"
@@ -10,7 +14,7 @@ path = "src/main.rs"
 [dependencies]
 anyhow = "1.0.96"
 env_logger = "0.11.6"
-rime = { package = "librime-sys", version = "0.5.0" }
+librime-sys = "0.5.0"
 log = "0.4.26"
 structopt = "0.3.26"
 claims = "0.8.0"

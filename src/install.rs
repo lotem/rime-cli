@@ -10,7 +10,7 @@ use crate::package::配方包;
 use crate::recipe::配方名片;
 
 #[derive(Clone, Default)]
-pub(crate) struct 安裝統計 {
+pub struct 安裝統計 {
     pub 更新文件數: usize,
 }
 

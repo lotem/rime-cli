@@ -1,5 +1,5 @@
 use anyhow::{anyhow, bail};
-use rime::{
+use librime_sys::{
     rime_api_call, rime_module_call, rime_struct_new, RimeConfig, RimeLeversApi, RimeSchemaList,
     RimeTraits,
 };

@@ -3,19 +3,15 @@ use crate::recipe::配方名片;
 
 use anyhow::anyhow;
 use std::path::Path;
-use structopt::StructOpt;
 
-#[derive(Debug, StructOpt)]
+#[derive(Debug, Default, Clone, PartialEq, Eq)]
 pub struct 下載參數 {
     /// 倉庫域名
-    #[structopt(short, long)]
-    host: Option<String>,
+    pub host: Option<String>,
     /// 代理服務器地址
-    #[structopt(short, long)]
-    proxy: Option<String>,
+    pub proxy: Option<String>,
     /// token 令牌
-    #[structopt(short, long)]
-    token: Option<String>,
+    pub token: Option<String>,
 }
 
 impl 下載參數 {

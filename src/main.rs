@@ -1,28 +1,14 @@
 use std::path::PathBuf;
 use structopt::StructOpt;
 
-mod deploy;
-mod download;
-mod frontend;
-mod get_rime;
-mod install;
-mod package;
-mod recipe;
-mod rime_levers;
-
-use deploy::部署輸入法固件;
-use download::{下載參數, 下載配方包};
-use frontend::{前端選擇, 前端類型};
-use install::安裝統計;
-use install::安裝配方;
-use recipe::配方名片;
-use rime_levers::{
-    加入輸入方案列表, 測試輸入法固件, 製備輸入法固件, 設置引擎構建與整備參數, 選擇輸入方案,
+use rime::{
+    frontend, get_rime, 下載參數, 下載配方包, 加入輸入方案列表, 安裝統計, 安裝配方, 工作場地,
+    測試輸入法固件, 製備輸入法固件, 設置引擎構建與整備參數, 選擇輸入方案, 部署輸入法固件, 配方名片,
     配置補丁,
 };
 
 #[derive(Debug, StructOpt)]
-pub struct 場地參數 {
+struct 場地參數 {
     /// 配方包下載緩存目錄
     #[structopt(
         long = "download-dir",
@@ -31,7 +17,7 @@ pub struct 場地參數 {
         value_name = "DIR",
         global = true
     )]
-    pub 下載場地: PathBuf,
+    下載場地: PathBuf,
     /// 編譯期源文件目錄
     #[structopt(
         long = "source-dir",
@@ -40,7 +26,7 @@ pub struct 場地參數 {
         value_name = "DIR",
         global = true
     )]
-    pub 源碼場地: PathBuf,
+    源碼場地: PathBuf,
     /// 運行時產物整備目錄
     #[structopt(
         long = "staging-dir",
@@ -49,7 +35,7 @@ pub struct 場地參數 {
         value_name = "DIR",
         global = true
     )]
-    pub 整備場地: PathBuf,
+    整備場地: PathBuf,
     /// 部署目標目錄 (優先級高於 --frontend; 默認 target)
     #[structopt(
         long = "target-dir",
@@ -57,7 +43,7 @@ pub struct 場地參數 {
         value_name = "DIR",
         global = true
     )]
-    pub 目標場地: Option<PathBuf>,
+    目標場地: Option<PathBuf>,
     /// 目標輸入法前端 (可選: auto, squirrel, weasel, ibus-rime, fcitx-rime, fcitx5-rime, emacs-rime)
     #[structopt(
         long = "frontend",
@@ -65,37 +51,41 @@ pub struct 場地參數 {
         value_name = "NAME",
         global = true
     )]
-    pub 前端: Option<String>,
+    前端: Option<String>,
 }
 
-impl 場地參數 {
-    /// 按優先級解析最終部署目標: 顯式 TARGET_DIR > RIME_FRONTEND > 默認 target
-    pub fn 解析部署目標(&self) -> anyhow::Result<(PathBuf, Option<前端類型>)> {
-        let 顯式目標 = self.目標場地.as_ref().filter(|p| !p.as_os_str().is_empty());
-        let 前端文本 = self
-            .前端
-            .as_deref()
-            .map(str::trim)
-            .filter(|s| !s.is_empty());
-
-        if let Some(目標) = 顯式目標 {
-            if let Some(前端名) = 前端文本 {
-                log::debug!(
-                    "已顯式指定 TARGET_DIR ({}), 忽略 --frontend ({})",
-                    目標.display(),
-                    前端名
-                );
-            }
-            return Ok((目標.clone(), None));
+impl From<&場地參數> for 工作場地 {
+    fn from(參數: &場地參數) -> Self {
+        Self {
+            下載場地: 參數.下載場地.clone(),
+            源碼場地: 參數.源碼場地.clone(),
+            整備場地: 參數.整備場地.clone(),
+            目標場地: 參數.目標場地.clone(),
+            前端: 參數.前端.clone(),
         }
+    }
+}
 
-        if let Some(前端名) = 前端文本 {
-            let 選擇: 前端選擇 = 前端名.parse()?;
-            let 信息 = frontend::解析前端(選擇)?;
-            return Ok((信息.用戶目錄, Some(信息.類型)));
+#[derive(Debug, StructOpt)]
+struct 下載選項 {
+    /// 倉庫域名
+    #[structopt(short, long)]
+    host: Option<String>,
+    /// 代理服務器地址
+    #[structopt(short, long)]
+    proxy: Option<String>,
+    /// token 令牌
+    #[structopt(short, long)]
+    token: Option<String>,
+}
+
+impl From<&下載選項> for 下載參數 {
+    fn from(選項: &下載選項) -> Self {
+        Self {
+            host: 選項.host.clone(),
+            proxy: 選項.proxy.clone(),
+            token: 選項.token.clone(),
         }
-
-        Ok((PathBuf::from("target"), None))
     }
 }
 
@@ -130,7 +120,7 @@ enum 子命令 {
         /// 要下載的配方包
         recipes: Vec<String>,
         #[structopt(flatten)]
-        下載參數: 下載參數,
+        下載選項: 下載選項,
     },
     /// 查詢當前工作區場地變量與已探測的本地前端
     Env {
@@ -141,17 +131,17 @@ enum 子命令 {
     Get {
         tag: Option<String>,
         #[structopt(flatten)]
-        下載參數: 下載參數,
+        下載選項: 下載選項,
     },
     /// 安裝配方
     Install {
-        /// 跳過下載步驟，直接從本地緩存倉庫安裝
+        /// 跳過下載步驟, 直接從本地緩存倉庫安裝
         #[structopt(long = "no-download")]
         不下載: bool,
         /// 要安裝的配方
         recipes: Vec<String>,
         #[structopt(flatten)]
-        下載參數: 下載參數,
+        下載選項: 下載選項,
     },
     /// 新建配方
     New {
@@ -174,7 +164,7 @@ enum 子命令 {
     },
     /// 在整備區測試構建好的輸入法數據
     Test {
-        /// 要測試的輸入方案（留空則測試全部已構建方案）
+        /// 要測試的輸入方案 (留空則測試全部已構建方案)
         schemata: Vec<String>,
     },
 }
@@ -199,7 +189,7 @@ fn 初始化日誌(靜默: bool, 詳細: u8) {
     builder.init();
 }
 
-fn 輸出環境信息(場地: &場地參數, vars: &[String]) -> anyhow::Result<()> {
+fn 輸出環境信息(場地: &工作場地, vars: &[String]) -> anyhow::Result<()> {
     let (目標場地, 命中前端) = 場地.解析部署目標()?;
     let 前端名稱 = 命中前端.map(|t| t.規範名稱()).unwrap_or("");
 
@@ -256,7 +246,7 @@ fn main() -> anyhow::Result<()> {
     }
     初始化日誌(參數.靜默, 參數.詳細);
     log::debug!("參數: {:?}", 參數);
-    let 場地 = &參數.場地;
+    let 場地 = 工作場地::from(&參數.場地);
 
     match 參數.命令 {
         子命令::Add { schemata } => {
@@ -275,8 +265,9 @@ fn main() -> anyhow::Result<()> {
             部署輸入法固件(&場地.整備場地, &目標場地)?;
         }
         子命令::Download {
-            recipes, 下載參數
+            recipes, 下載選項
         } => {
+            let 下載參數 = 下載參數::from(&下載選項);
             let 衆配方 = recipes
                 .iter()
                 .map(|rx| 配方名片::from(rx.as_str()))
@@ -284,17 +275,19 @@ fn main() -> anyhow::Result<()> {
             下載配方包(&衆配方, &場地.下載場地, &下載參數)?;
         }
         子命令::Env { vars } => {
-            輸出環境信息(場地, &vars)?;
+            輸出環境信息(&場地, &vars)?;
         }
-        子命令::Get { tag, 下載參數 } => {
+        子命令::Get { tag, 下載選項 } => {
+            let 下載參數 = 下載參數::from(&下載選項);
             let 目標版本 = tag.unwrap_or_default();
             get_rime::更新引擎庫(&目標版本, &下載參數)?;
         }
         子命令::Install {
             不下載,
             recipes,
-            下載參數,
+            下載選項,
         } => {
+            let 下載參數 = 下載參數::from(&下載選項);
             let 衆配方 = recipes
                 .iter()
                 .map(|rx| 配方名片::from(rx.as_str()))
@@ -331,45 +324,4 @@ fn main() -> anyhow::Result<()> {
     }
 
     Ok(())
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use claims::{assert_err, assert_ok};
-
-    fn 測試場地(目標場地: Option<PathBuf>, 前端: Option<&str>) -> 場地參數 {
-        場地參數 {
-            下載場地: PathBuf::from("pkg"),
-            源碼場地: PathBuf::from("src"),
-            整備場地: PathBuf::from("stage"),
-            目標場地,
-            前端: 前端.map(str::to_string),
-        }
-    }
-
-    #[test]
-    fn 測試目標場地優先級與空值回退() {
-        // 1. 未指定目標與前端時回退至默認 target
-        let (目錄, 前端) = assert_ok!(測試場地(None, None).解析部署目標());
-        assert_eq!(目錄, PathBuf::from("target"));
-        assert_eq!(前端, None);
-
-        // 2. 空字符串視同未設置
-        let (目錄, 前端) =
-            assert_ok!(測試場地(Some(PathBuf::from("")), Some("   ")).解析部署目標());
-        assert_eq!(目錄, PathBuf::from("target"));
-        assert_eq!(前端, None);
-
-        // 3. 顯式 TARGET_DIR 優先級高於 --frontend
-        let (目錄, 前端) =
-            assert_ok!(
-                測試場地(Some(PathBuf::from("/custom/rime")), Some("squirrel")).解析部署目標()
-            );
-        assert_eq!(目錄, PathBuf::from("/custom/rime"));
-        assert_eq!(前端, None);
-
-        // 4. 非法前端名稱應報錯
-        assert_err!(測試場地(None, Some("nonexistent-ime")).解析部署目標());
-    }
 }
