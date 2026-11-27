@@ -193,7 +193,7 @@ enum 子命令 {
         不下載: bool,
         /// 僅展開並預覽執行計劃, 不改動工作區文件
         #[structopt(long = "dry-run")]
-        乾跑: bool,
+        白跑: bool,
         /// 安裝完畢後順帶構建輸入法固件
         #[structopt(long = "build")]
         構建: bool,
@@ -353,7 +353,7 @@ fn main() -> anyhow::Result<()> {
             let 步驟列表 = 解析命令行配方列表(recipes, 當前目錄.as_deref())?;
             let 選項 = 處方執行選項 {
                 不下載: false,
-                乾跑: false,
+                白跑: false,
                 下載參數: 下載參數::from(&下載選項),
                 本地配方目錄: 當前目錄.clone(),
             };
@@ -390,7 +390,7 @@ fn main() -> anyhow::Result<()> {
         }
         子命令::Install {
             不下載,
-            乾跑,
+            白跑,
             構建,
             部署,
             recipes,
@@ -400,12 +400,12 @@ fn main() -> anyhow::Result<()> {
             let 步驟列表 = 解析命令行配方列表(recipes, 當前目錄.as_deref())?;
             let 選項 = 處方執行選項 {
                 不下載,
-                乾跑,
+                白跑,
                 下載參數: 下載參數::from(&下載選項),
                 本地配方目錄: 當前目錄,
             };
             let 結果 = 執行配方計劃(&步驟列表, &工作區配置, &場地, &選項)?;
-            if 乾跑 {
+            if 白跑 {
                 for (序號, 動作) in 結果.計劃.iter().enumerate() {
                     println!("{:>2}. {}", 序號 + 1, 動作);
                 }

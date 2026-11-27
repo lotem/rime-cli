@@ -19,7 +19,7 @@ use crate::{展開家目錄, 工作場地};
 #[derive(Debug, Clone, Default)]
 pub struct 處方執行選項 {
     pub 不下載: bool,
-    pub 乾跑: bool,
+    pub 白跑: bool,
     pub 下載參數: 下載參數,
     /// 若設爲某目錄 (如 `rime install` / `download` 的當前工作目錄),
     /// 則自動疊加該目錄的 `catalog.toml`, 並在解析 `:<name>` 時優先查找 `<name>.recipe.toml`
@@ -144,7 +144,7 @@ fn 載入單條配方名錄(
         }
     };
     let 倉庫紐 = (名片.方家.clone(), 名片.名字.clone());
-    if !選項.不下載 && !選項.乾跑 && !已同步倉庫.contains(&倉庫紐) {
+    if !選項.不下載 && !選項.白跑 && !已同步倉庫.contains(&倉庫紐) {
         下載配方包(std::slice::from_ref(&名片), 下載場地, &選項.下載參數)?;
         已同步倉庫.insert(倉庫紐);
     }
@@ -154,9 +154,9 @@ fn 載入單條配方名錄(
     };
     let 本地倉庫 = 包.本地路徑(下載場地);
     if !本地倉庫.exists() {
-        if 選項.乾跑 {
+        if 選項.白跑 {
             log::warn!(
-                "乾跑模式下名錄倉庫尚未緩存, 暫時跳過: {} ({})",
+                "白跑模式下名錄倉庫尚未緩存, 暫時跳過: {} ({})",
                 名片,
                 本地倉庫.display()
             );
@@ -167,7 +167,7 @@ fn 載入單條配方名錄(
             本地倉庫.display()
         );
     }
-    if !選項.乾跑 {
+    if !選項.白跑 {
         檢出倉庫分支(&本地倉庫, 包.倉庫分支())?;
     }
     let 名錄路徑 = 本地倉庫.join("catalog.toml");
@@ -225,7 +225,7 @@ pub fn 執行配方計劃(
         選項,
     )?;
 
-    if 選項.乾跑 {
+    if 選項.白跑 {
         return Ok(處方執行結果 {
             計劃,
             ..Default::default()
@@ -399,7 +399,7 @@ struct 計劃展開器<'a> {
 impl 計劃展開器<'_> {
     fn 確保倉庫就緒(&mut self, 名片: &配方名片) -> anyhow::Result<PathBuf> {
         let 倉庫紐 = (名片.方家.clone(), 名片.名字.clone());
-        if !self.選項.不下載 && !self.選項.乾跑 && !self.已同步倉庫.contains(&倉庫紐) {
+        if !self.選項.不下載 && !self.選項.白跑 && !self.已同步倉庫.contains(&倉庫紐) {
             下載配方包(
                 std::slice::from_ref(名片),
                 self.下載場地,
@@ -413,7 +413,7 @@ impl 計劃展開器<'_> {
             倉庫域名: self.選項.下載參數.倉庫域名(),
         };
         let 本地倉庫 = 包.本地路徑(self.下載場地);
-        if 本地倉庫.exists() && !self.選項.乾跑 {
+        if 本地倉庫.exists() && !self.選項.白跑 {
             檢出倉庫分支(&本地倉庫, 包.倉庫分支())?;
         }
         Ok(本地倉庫)
@@ -943,7 +943,7 @@ steps = [
         let 名錄 = 配方名錄::內置默認();
         let 選項 = 處方執行選項 {
             不下載: true,
-            乾跑: true,
+            白跑: true,
             ..Default::default()
         };
         let 計劃 = assert_ok!(展開處方計劃(
@@ -997,7 +997,7 @@ dependencies = [":meta-a"]
         ));
         let 選項 = 處方執行選項 {
             不下載: true,
-            乾跑: true,
+            白跑: true,
             ..Default::default()
         };
         assert_err!(展開處方計劃(
@@ -1052,7 +1052,7 @@ exclude = ["data/ignore.txt"]
 
         let 選項 = 處方執行選項 {
             不下載: true,
-            乾跑: false,
+            白跑: false,
             ..Default::default()
         };
 
@@ -1082,7 +1082,7 @@ exclude = ["data/ignore.txt"]
         let 名錄 = 配方名錄::內置默認();
         let 選項 = 處方執行選項 {
             不下載: true,
-            乾跑: true,
+            白跑: true,
             ..Default::default()
         };
 
@@ -1179,7 +1179,7 @@ steps = [
         let 名錄 = 配方名錄::內置默認();
         let 選項 = 處方執行選項 {
             不下載: true,
-            乾跑: true,
+            白跑: true,
             ..Default::default()
         };
         let 計劃 = assert_ok!(展開處方計劃(
@@ -1226,7 +1226,7 @@ dependencies = ["special-wubi", "prelude"]
         let 名錄 = 配方名錄::內置默認();
         let 選項 = 處方執行選項 {
             不下載: true,
-            乾跑: true,
+            白跑: true,
             ..Default::default()
         };
         let 計劃 = assert_ok!(展開處方計劃(
@@ -1272,7 +1272,7 @@ source = ["extra/hans.yaml"]
 
         let 選項 = 處方執行選項 {
             不下載: true,
-            乾跑: false,
+            白跑: false,
             ..Default::default()
         };
         let 結果 = assert_ok!(執行配方計劃(
@@ -1325,7 +1325,7 @@ source = "lotem/rime-combo-pinyin-steno"
 
         let 選項 = 處方執行選項 {
             不下載: true,
-            乾跑: true,
+            白跑: true,
             ..Default::default()
         };
 
@@ -1403,7 +1403,7 @@ dependencies = ["prelude"]
 
         let 選項 = 處方執行選項 {
             不下載: true,
-            乾跑: false,
+            白跑: false,
             本地配方目錄: Some(本地開發目錄.clone()),
             ..Default::default()
         };
@@ -1465,7 +1465,7 @@ dependencies = ["prelude"]
         // 1. 裸冒號 :customize (經由本地配方自動探測)
         let 選項1 = 處方執行選項 {
             不下載: true,
-            乾跑: true,
+            白跑: true,
             本地配方目錄: Some(emoji_local.clone()),
             ..Default::default()
         };
@@ -1481,7 +1481,7 @@ dependencies = ["prelude"]
         // 2. 顯式 .:customize (無須開啓自動探測亦可生效)
         let 選項2 = 處方執行選項 {
             不下載: true,
-            乾跑: true,
+            白跑: true,
             本地配方目錄: None,
             ..Default::default()
         };
@@ -1525,7 +1525,7 @@ dependencies = ["prelude", "local-sub"]
         // 1. 身處 plum 目錄下直接執行 :extra -> 自動載入 ./catalog.toml
         let 選項1 = 處方執行選項 {
             不下載: true,
-            乾跑: true,
+            白跑: true,
             本地配方目錄: Some(plum_local.clone()),
             ..Default::default()
         };
@@ -1549,7 +1549,7 @@ dependencies = ["prelude", "local-sub"]
         fs::create_dir_all(&隔壁目錄).unwrap();
         let 選項2 = 處方執行選項 {
             不下載: true,
-            乾跑: true,
+            白跑: true,
             本地配方目錄: None,
             ..Default::default()
         };
@@ -1610,7 +1610,7 @@ dependencies = [":my-group"]
 
         let 選項 = 處方執行選項 {
             不下載: true,
-            乾跑: true,
+            白跑: true,
             ..Default::default()
         };
 
@@ -1670,7 +1670,7 @@ patch = { config = "default", key = "menu/page_size", value = "7" }
 
         let 選項 = 處方執行選項 {
             不下載: true,
-            乾跑: false,
+            白跑: false,
             本地配方目錄: Some(處方目錄.clone()),
             ..Default::default()
         };
