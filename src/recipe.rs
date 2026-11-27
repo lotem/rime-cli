@@ -1,6 +1,8 @@
+use anyhow::bail;
 use std::fmt;
+use std::str::FromStr;
 
-#[derive(Clone, Eq, Hash, PartialEq)]
+#[derive(Debug, Clone, Eq, Hash, PartialEq)]
 pub struct 配方名片 {
     pub 方家: String,
     pub 名字: String,
@@ -17,40 +19,70 @@ impl fmt::Display for 配方名片 {
     }
 }
 
-impl From<&str> for 配方名片 {
-    fn from(source: &str) -> Self {
-        // 有冇版本?
-        let (全名, 版本) = source
-            .split_once('@')
-            .map(|(全名, 版本)| (全名, Some(版本.to_owned())))
-            .unwrap_or((source, None));
-        // 哪位方家?
-        let (方家, 名字) = 全名
-            .split_once('/')
-            .map(|(方家, 名字)| (方家.to_owned(), 名字.to_owned()))
-            .unwrap_or(("rime".to_owned(), 規範的配方名字(全名)));
-        Self {
-            方家, 名字, 版本
+impl FromStr for 配方名片 {
+    type Err = anyhow::Error;
+
+    /// 嚴格解析 `owner/repo[@branch]` 配方名片 (簡寫映射由 `catalog.toml` 負責)
+    fn from_str(source: &str) -> Result<Self, Self::Err> {
+        let 文本 = source.trim();
+        if 文本.is_empty() {
+            bail!("配方名片不能爲空");
         }
+        let (全名, 版本) = match 文本.split_once('@') {
+            Some((全名, 版本)) => {
+                let 版本 = 版本.trim();
+                if 版本.is_empty() {
+                    bail!("無效的配方名片 [{}]: `@` 後缺少分支或版本名", source);
+                }
+                (全名.trim(), Some(版本.to_owned()))
+            }
+            None => (文本, None),
+        };
+        let Some((方家, 名字)) = 全名.split_once('/') else {
+            bail!(
+                "無效的配方名片 [{}]: 必須使用 owner/repo[@branch] 格式 (若爲簡寫請先在 catalog.toml 中定義)",
+                source
+            );
+        };
+        let 方家 = 方家.trim();
+        let 名字 = 名字.trim();
+        if 方家.is_empty()
+            || 名字.is_empty()
+            || 名字.contains('/')
+            || 方家.contains('\\')
+            || 名字.contains('\\')
+            || 方家.contains("..")
+            || 名字.contains("..")
+        {
+            bail!(
+                "無效的配方名片 [{}]: 必須使用 owner/repo[@branch] 格式",
+                source
+            );
+        }
+        Ok(Self {
+            方家: 方家.to_owned(),
+            名字: 名字.to_owned(),
+            版本,
+        })
     }
 }
 
-fn 規範的配方名字(名字: &str) -> String {
-    // 規範規範, 要包含 rime 數據倉庫前綴
-    if 名字.starts_with("rime-") {
-        名字.to_owned()
-    } else {
-        format!("rime-{名字}")
+impl TryFrom<&str> for 配方名片 {
+    type Error = anyhow::Error;
+
+    fn try_from(source: &str) -> Result<Self, Self::Error> {
+        source.parse()
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use claims::{assert_err, assert_ok};
 
     #[test]
     fn 測試配方名片_姓名全不帶版本() {
-        let 配方 = 配方名片::from("lotem/rime-zhengma");
+        let 配方: 配方名片 = assert_ok!("lotem/rime-zhengma".parse());
         assert_eq!(配方.方家, "lotem");
         assert_eq!(配方.名字, "rime-zhengma");
         assert_eq!(配方.版本, None);
@@ -58,33 +90,35 @@ mod tests {
 
     #[test]
     fn 測試配方名片_姓名全帶版本() {
-        let 配方 = 配方名片::from("lotem/rime-octagram-data@hant");
+        let 配方: 配方名片 = assert_ok!("lotem/rime-octagram-data@hant".parse());
         assert_eq!(配方.方家, "lotem");
         assert_eq!(配方.名字, "rime-octagram-data");
         assert_eq!(配方.版本, Some("hant".to_owned()));
     }
 
     #[test]
-    fn 測試配方名片_只有名字() {
-        let 配方 = 配方名片::from("luna-pinyin");
-        assert_eq!(配方.方家, "rime");
-        assert_eq!(配方.名字, "rime-luna-pinyin");
-        assert_eq!(配方.版本, None);
+    fn 測試配方名片_非_rime_前綴與帶斜槓分支() {
+        let 東風破: 配方名片 = assert_ok!("rime/plum".parse());
+        assert_eq!(東風破.方家, "rime");
+        assert_eq!(東風破.名字, "plum");
+        assert_eq!(東風破.版本, None);
+
+        let 分支: 配方名片 = assert_ok!("rime/rime-combo-pinyin@v2".parse());
+        assert_eq!(分支.方家, "rime");
+        assert_eq!(分支.名字, "rime-combo-pinyin");
+        assert_eq!(分支.版本, Some("v2".to_owned()));
     }
 
     #[test]
-    fn 測試配方名片_規範的名字() {
-        let 配方 = 配方名片::from("rime-luna-pinyin");
-        assert_eq!(配方.方家, "rime");
-        assert_eq!(配方.名字, "rime-luna-pinyin");
-        assert_eq!(配方.版本, None);
-    }
-
-    #[test]
-    fn 測試配方名片_只有名字和版本() {
-        let 配方 = 配方名片::from("bopomofo@master");
-        assert_eq!(配方.方家, "rime");
-        assert_eq!(配方.名字, "rime-bopomofo");
-        assert_eq!(配方.版本, Some("master".to_owned()));
+    fn 測試配方名片_拒絕缺少方家的裸名與非法格式() {
+        assert_err!("luna-pinyin".parse::<配方名片>());
+        assert_err!("rime-luna-pinyin".parse::<配方名片>());
+        assert_err!("bopomofo@master".parse::<配方名片>());
+        assert_err!("".parse::<配方名片>());
+        assert_err!("rime/".parse::<配方名片>());
+        assert_err!("/rime-prelude".parse::<配方名片>());
+        assert_err!("a/b/c".parse::<配方名片>());
+        assert_err!("rime/rime-prelude@".parse::<配方名片>());
+        assert_err!("../evil/repo".parse::<配方名片>());
     }
 }
