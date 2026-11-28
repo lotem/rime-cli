@@ -5,7 +5,7 @@ default_to_workspace = false
 
 [env]
 # 用於下載, 打包任務的 RIME 版本號變量. 請同時更新下載任務中的文件名, 校驗和.
-RIME_VERSION = "1.17.0"
+RIME_VERSION = "1.18.0"
 
 # macOS 與 Windows 共享的變量
 LIBRIME_INCLUDE_DIR = { value = "${CARGO_MAKE_WORKING_DIRECTORY}/librime/dist/include", condition = { platforms = ["mac", "windows"] } }
@@ -64,14 +64,14 @@ windows_alias = "fetch-rime-artifact-windows"
 
 [tasks.fetch-rime-artifact-mac]
 description = "下載並解壓 macOS 平台所需的 librime 預編譯產物"
-env.rime_artifact = "rime-33e7814-macOS-universal.tar.bz2"
-env.rime_artifact_checksum = "11d8dc663c6ec06d5ccb6111ba664a9e7b631b703ac6acd07cffbac664021850"
+env.rime_artifact = "rime-1.18.0-macOS-universal.tar.bz2"
+env.rime_artifact_checksum = "e82c4986b4efae96887d25097cbf712b6f47ab1cb27a36d4222dff9ff597568e"
 run_task = { name = ["download-rime-artifact", "extract-rime-artifact-posix"] }
 
 [tasks.fetch-rime-artifact-windows]
 description = "下載並解壓 Windows 平台所需的 librime 預編譯產物"
-env.rime_artifact = "rime-33e7814-Windows-msvc-x64.7z"
-env.rime_artifact_checksum = "7478c7caa4ff6b37de86daba1f7ce4a994a4f5ba24872a820fb2b3a9b01fed15"
+env.rime_artifact = "rime-1.18.0-Windows-msvc-x64.7z"
+env.rime_artifact_checksum = "a10f0adabbe4aff889ce9555f9ebea9857d2ce565e25246efe9c9d878d3cbad7"
 run_task = { name = ["download-rime-artifact", "extract-rime-artifact-windows"] }
 
 [tasks.download-rime-artifact]
