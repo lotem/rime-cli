@@ -1,5 +1,5 @@
 [env]
-# 用於下載、打包任務的 RIME 版本號變量。請同時更新下載任務中的文件名、校驗和。
+# 用於下載, 打包任務的 RIME 版本號變量. 請同時更新下載任務中的文件名, 校驗和.
 RIME_VERSION = "1.17.0"
 
 # macOS 與 Windows 共享的變量
@@ -10,7 +10,7 @@ LIBRIME_LIB_DIR = { value = "${CARGO_MAKE_WORKING_DIRECTORY}/librime/dist/lib", 
 RUSTFLAGS = { value = "-C link-arg=-Wl,-rpath,@executable_path", condition = { platforms = ["mac"] } }
 
 [tasks.pre-build]
-description = "編譯前的預處理 ── 安裝 Linux 系統依賴或觸發 Mac/Windows 的 librime 下載"
+description = "編譯前的預處理 -- 安裝 Linux 系統依賴或觸發 Mac/Windows 的 librime 下載"
 linux_alias = "pre-build-linux"
 mac_alias = "pre-build-desktop"
 windows_alias = "pre-build-desktop"
@@ -28,7 +28,7 @@ condition = { files_not_exist = ["${CARGO_MAKE_WORKING_DIRECTORY}/librime/versio
 run_task = { name = "fetch-rime-artifact" }
 
 [tasks.fetch-rime-artifact]
-description = "分流任務：根據目前的作業系統平台選擇對應的 librime 下載與解壓流程"
+description = "分流任務: 根據目前的作業系統平台選擇對應的 librime 下載與解壓流程"
 mac_alias = "fetch-rime-artifact-mac"
 windows_alias = "fetch-rime-artifact-windows"
 
@@ -45,7 +45,7 @@ env.rime_artifact_checksum = "7478c7caa4ff6b37de86daba1f7ce4a994a4f5ba24872a820f
 run_task = { name = ["download-rime-artifact", "extract-rime-artifact-windows"] }
 
 [tasks.download-rime-artifact]
-description = "利用 Duckscript 下載指定版本的 librime 產物，並進行 SHA256 安全校驗"
+description = "利用 Duckscript 下載指定版本的 librime 產物, 並進行 SHA256 安全校驗"
 script_runner = "@duckscript"
 script = '''
 download_file = set ${CARGO_MAKE_WORKING_DIRECTORY}/${rime_artifact}
@@ -75,12 +75,12 @@ command = "7z"
 args = ["x", "-y", "-o${CARGO_MAKE_WORKING_DIRECTORY}/librime", "${CARGO_MAKE_WORKING_DIRECTORY}/${rime_artifact}"]
 
 [tasks.package-release]
-description = "分流任務：將編譯產物與動態庫打包爲相應平台的壓縮包"
+description = "分流任務: 將編譯產物與動態庫打包爲相應平台的壓縮包"
 mac_alias = "package-release-mac"
 windows_alias = "package-release-windows"
 
 [tasks.package-release-mac]
-description = "爲 macOS 平台收集二進位檔、動態庫與插件，建立軟連結並打包爲 tar.gz"
+description = "爲 macOS 平台收集二進位檔, 動態庫與插件, 建立軟連結並打包爲 tar.gz"
 script = '''
 cp target/release/rime ./
 cp librime/dist/lib/librime.${RIME_VERSION}.dylib ./
@@ -91,7 +91,7 @@ tar -czf rime-cli-macOS.tar.gz rime librime.${RIME_VERSION}.dylib librime.1.dyli
 '''
 
 [tasks.package-release-windows]
-description = "爲 Windows 平台收集二進位檔與 dll，並打包爲 7z 壓縮包"
+description = "爲 Windows 平台收集二進位檔與 dll, 並打包爲 7z 壓縮包"
 script_runner = "powershell"
 script = '''
 cp target/release/rime.exe ./

@@ -59,7 +59,7 @@ pub fn 測試輸入法固件(整備場地: &Path, 衆方案: &[String]) -> anyho
     );
     let 默認配置文件 = 整備場地.join("build").join("default.yaml");
     if !默認配置文件.exists() {
-        bail!("整備區尚未完成構建，缺少文件: {}", 默認配置文件.display());
+        bail!("整備區尚未完成構建, 缺少文件: {}", 默認配置文件.display());
     }
 
     let 用戶配置文件 = 整備場地.join("user.yaml");
@@ -116,7 +116,7 @@ pub fn 測試輸入法固件(整備場地: &Path, 衆方案: &[String]) -> anyho
     rime_api_call!(destroy_session, 會話);
     rime_api_call!(finalize);
 
-    // 恢復或清理測試期間產生的臨時 user.yaml，保持 STAGING_DIR 純淨可重現
+    // 恢復或清理測試期間產生的臨時 user.yaml, 保持 STAGING_DIR 純淨可重現
     match 原有內容 {
         Some(bytes) => {
             let _ = std::fs::write(&用戶配置文件, bytes);

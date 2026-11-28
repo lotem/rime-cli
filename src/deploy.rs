@@ -14,7 +14,7 @@ pub fn 部署輸入法固件(整備場地: &Path, 目標場地: &Path) -> anyhow
 
     if !整備場地.exists() {
         bail!(
-            "找不到整備區目錄: {}（請先執行 rime build）",
+            "找不到整備區目錄: {} (請先執行 rime build)",
             整備場地.display()
         );
     }

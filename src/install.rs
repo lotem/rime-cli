@@ -321,7 +321,7 @@ fn 文件內容相同(源路徑: &Path, 目標路徑: &Path) -> anyhow::Result<b
 
 fn 是編譯期源文件(文件名: &str) -> bool {
     if 文件名.ends_with(".yaml") {
-        // 仿照 rime/plum：排除 *.custom.yaml 與 *.recipe.yaml
+        // 仿照 rime/plum: 排除 *.custom.yaml 與 *.recipe.yaml
         return !文件名.ends_with(".custom.yaml") && !文件名.ends_with(".recipe.yaml");
     }
     if 文件名.ends_with(".txt") {

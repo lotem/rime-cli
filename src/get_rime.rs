@@ -73,7 +73,7 @@ async fn 全部附件下載鏈接清單(
     附件下載鏈接清單
 }
 
-// Windows使用msvc構建的版本， macOS用universal
+// Windows 使用 msvc 構建的版本, macOS 用 universal
 fn 獲取最終下載鏈接(
     版本: Option<&str>,
     代理: Option<&str>,
@@ -93,7 +93,7 @@ fn 獲取最終下載鏈接(
         );
         return None;
     }
-    // Windows使用msvc構建的版本， macOS用universal
+    // Windows 使用 msvc 構建的版本, macOS 用 universal
     let 構建 = match 系統 {
         "Windows" => "msvc",
         "macOS" => "universal",
@@ -101,7 +101,7 @@ fn 獲取最終下載鏈接(
     };
     let 系統模式 = Regex::new(系統).unwrap();
     let 構建模式 = Regex::new(構建).unwrap();
-    // 小狼毫根據當前系統狀態，保留正確的位數
+    // 小狼毫根據當前系統狀態, 保留正確的位數
     #[cfg(windows)]
     let 架構模式 = Regex::new(&視窗組件::獲取小狼毫架構模式()).unwrap();
     let 依賴組件模式 = Regex::new("deps").unwrap();
@@ -140,7 +140,7 @@ fn 下載並更新引擎庫(
     if 域名 != "github.com" {
         下載鏈接 = 下載鏈接.replace("github.com", &域名);
     }
-    // 使用附件信息中的文件名，如果無法獲取則使用默認名稱
+    // 使用附件信息中的文件名, 如果無法獲取則使用默認名稱
     let mut 文件名 = 附件.文件名.clone();
     if 文件名.is_empty() {
         文件名 = 路徑
@@ -168,19 +168,19 @@ fn 下載並更新引擎庫(
         .and_then(|s| s.parse::<u64>().ok())
         .unwrap_or(0);
 
-    // 若本地已存在且sha256匹配，直接使用
+    // 若本地已存在且 sha256 匹配, 直接使用
     let 本地文件路徑 = PathBuf::from(&文件名);
     if 本地文件路徑.exists() {
         match 驗證文件哈希(&本地文件路徑, &附件.檢驗碼) {
             Ok(true) => {
-                println!(" '{}' 已存在且校驗碼匹配，跳過下載。", 文件名);
+                println!(" '{}' 已存在且校驗碼匹配, 跳過下載.", 文件名);
                 return 解壓並更新引擎(&文件名);
             }
             Ok(false) => {
-                println!(" '{}' 已存在但校驗碼不符，重新下載。", 文件名);
+                println!(" '{}' 已存在但校驗碼不符, 重新下載.", 文件名);
             }
             Err(e) => {
-                eprintln!(" 無法校驗本地文件，將重新下載: {}", e);
+                eprintln!(" 無法校驗本地文件, 將重新下載: {}", e);
             }
         }
     }
@@ -208,7 +208,7 @@ fn 下載並更新引擎庫(
     let mut 緩存 = [0u8; 16 * 1024]; // 16KB per read
     let mut 已下載字節數 = 0u64;
     let 開始的時間 = Instant::now(); // Start the timer for speed calculation
-                                     // 下載寫入文件，並更新進度條
+    // 下載寫入文件, 並更新進度條
     while let Ok(待讀取字節數) = 網絡響應.read(&mut 緩存) {
         // 下載已完成
         if 待讀取字節數 == 0 {
@@ -236,7 +236,7 @@ fn 下載並更新引擎庫(
     if 驗證文件哈希(&本地文件路徑, &附件.檢驗碼)? {
         解壓並更新引擎(&文件名)
     } else {
-        anyhow::bail!(format!("'{}' 下載後校驗碼不匹配，請重試。", 文件名))
+        anyhow::bail!(format!("'{}' 下載後校驗碼不匹配, 請重試.", 文件名))
     }
 }
 
@@ -362,12 +362,12 @@ fn 解壓並更新引擎(文件名: &String) -> anyhow::Result<()> {
 #[cfg(not(windows))]
 fn 解壓並更新引擎(_文件名: &String) -> anyhow::Result<()> {
     // 解壓更新鼠須管的rime引擎庫
-    todo!("還不會做呢！");
+    todo!("還不會做呢!");
 }
 
 pub fn 更新引擎庫(版本: &str, 參數: &下載參數) -> anyhow::Result<()> {
     let 代理 = 參數.代理地址();
-    // token 允許從參數傳入，也允許回退到環境變量；
+    // token 允許從參數傳入, 也允許回退到環境變量;
     let token_owned = match 參數.令牌() {
         Some(t) => Some(t.to_string()),
         None => std::env::var("GITHUB_TOKEN")
