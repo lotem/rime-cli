@@ -1,19 +1,130 @@
-# Rime 命令行工具
+# rime-cli
 
-集成一部分 librime 的提供的工具, 如數據部署工具, 生成配置補丁等.
-遠景是與 rime-make 配合, 實現全功能的配方管理器,
-幫助輸入方案設計者及用家以配方爲單位創作 / 分發 / 使用 Rime 輸入法的數據.
-可用於命令行 / 持續集成環境中 Rime 方案及配置的編譯 / 離線部署.
-也可當作以配方爲核心的圖形配置程序的後端.
+Rime 輸入法配方管理器與數據構建工具, 集成 `librime` 編譯, 補丁與測試能力, 幫助輸入方案作者與用家以配方爲單位創作, 分發, 離線構建並安全部署 Rime 配置.
 
-## 構建腳本
+同時提供 Rust 庫接口 (`rime` crate), 可作爲圖形配置程序或 CI 流水線的後端. 完整架構設計與工作區管線詳見 [DESIGN.md](DESIGN.md).
 
-``` shell
-cargo make
+## 快速上手
+
+### 1. 檢視環境與可用配方名錄
+
+```bash
+# 查看默認工作區 (~/.rime), 四個場地路徑與自動探測到的本地前端
+rime env
+
+# 列出當前工作區生效名錄中的全部配方 (按 TOML 源文件定義順序展示)
+rime list
+
+# 按關鍵字或元配方集過濾, 或加 -l 查看完整倉庫名片, 依賴與參數明細
+rime list pinyin
+rime list :preset
+rime list -l :octagram luna-pinyin
 ```
 
-## 運行程序
+### 2. 交互式選單安裝
 
-``` shell
-cargo run -- <子命令> <參數...>
+```bash
+# 打開終端方向鍵多選菜單 (支持空格勾選, / 即時篩選, 帶參配方自動引導填參)
+rime install --select
+
+# 先以 --dry-run (白跑) 預覽展開計劃, 或直接 --deploy 一鍵安裝 + 構建 + 測試 + 部署
+rime install -s --dry-run :preset
+rime install -s --deploy
+```
+
+### 3. 命令行直接安裝與傳參
+
+```bash
+# 安裝預設基礎配方集, 並一鍵構建, 測試與部署到自動探測的本地前端
+rime install :preset --deploy --frontend auto
+
+# 帶參數安裝 (參數以空格分隔緊跟在配方之後, 一條命令可同時裝多個配方)
+rime install prelude luna-pinyin :octagram schema=luna_pinyin variant=hans
+
+# 僅預覽執行計劃, 不改動工作區文件
+rime install --dry-run :octagram schema=luna_pinyin variant=hans
+
+# 安裝遠端倉庫及其子目錄子配方
+rime install iDvel/rime-ice:others/recipes/full
+```
+
+### 4. 管理與分享個人配置倉庫
+
+將可分享的配方寫在個人倉庫的 `recipe.toml` 中 (禁止寫入本機路徑或 `[profile.*]`):
+
+```toml
+[recipe]
+id = "my-rime"
+name = "我的主力配置"
+dependencies = [
+  "prelude",
+  "luna-pinyin",
+  { recipe = ":octagram", params = { schema = "luna_pinyin", variant = "hant" } },
+]
+
+steps = [
+  { add = ["luna_pinyin"] },
+  { patch = { config = "default", key = "menu/page_size", value = "9" } },
+]
+```
+
+本機前端與路徑偏好獨立保存在 `~/.rime/config.toml` (不隨配方分享):
+
+```toml
+[profile.default]
+frontend = "auto"
+
+[profile.emacs-rime]
+frontend = "emacs-rime"
+target_dir = "~/.config/emacs-rime"
+```
+
+一鍵安裝並部署:
+
+```bash
+# 本機開發目錄一鍵執行 (自動讀取當前目錄 recipe.toml)
+cd my-rime && rime install --deploy
+
+# 換機或分享給他人時直接從遠端倉庫安裝
+rime install alice/my-rime --deploy
+
+# 指定本機配置檔
+rime --profile emacs-rime install --deploy
+```
+
+### 5. 常用原子子命令
+
+`rime` 亦支持分步執行四場地管線 (`pkg/` -> `src/` -> `stage/` -> `target/`):
+
+```bash
+rime download :preset
+rime install --no-download :preset
+rime add luna_pinyin
+rime patch default menu/page_size 9
+rime build
+rime test luna_pinyin
+rime deploy --frontend auto
+```
+
+## 開發構建與測試
+
+使用 `cargo-make` 下載對應平台的 `librime` 預編譯庫並構建 (詳見 [Makefile.toml](Makefile.toml)):
+
+```bash
+cargo make pre-build
+cargo build
+```
+
+macOS / Windows 手動編譯與測試需指定 `librime` 頭文件與庫路徑:
+
+```bash
+LIBRIME_INCLUDE_DIR="${PWD}/librime/dist/include" \
+LIBRIME_LIB_DIR="${PWD}/librime/dist/lib" \
+RUSTFLAGS="-C link-arg=-Wl,-rpath,@executable_path" \
+cargo test -- --test-threads=1
+
+LIBRIME_INCLUDE_DIR="${PWD}/librime/dist/include" \
+LIBRIME_LIB_DIR="${PWD}/librime/dist/lib" \
+RUSTFLAGS="-C link-arg=-Wl,-rpath,@executable_path" \
+cargo clippy --all-targets -- -D warnings
 ```
