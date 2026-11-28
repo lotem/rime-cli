@@ -10,6 +10,7 @@ pub mod package;
 pub mod prescription;
 pub mod recipe;
 pub mod rime_levers;
+pub mod ui;
 
 pub use deploy::部署輸入法固件;
 pub use download::{下載參數, 下載配方包, 檢出倉庫分支};
@@ -21,12 +22,16 @@ pub use manifest::{
 };
 pub use package::配方包;
 pub use prescription::{
-    安裝源, 展開處方計劃, 執行配方計劃, 計劃動作, 處方執行結果, 處方執行選項, 載入工作區名錄,
+    安裝源, 展開處方計劃, 執行配方計劃, 按名錄執行配方計劃, 計劃動作, 處方執行結果,
+    處方執行選項, 載入工作區名錄,
 };
 pub use recipe::配方名片;
 pub use rime_levers::{
     加入輸入方案列表, 測試輸入法固件, 製備輸入法固件, 設置引擎構建與整備參數, 選擇輸入方案,
     配置補丁,
+};
+pub use ui::{
+    交互選擇配方, 名錄候選項, 文本選擇配方, 整理名錄條目, 格式化名錄列表, 解析編號選擇, 配方分類,
 };
 
 pub(crate) fn 用戶家目錄() -> Option<PathBuf> {

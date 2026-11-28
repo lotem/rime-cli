@@ -1,4 +1,5 @@
 use anyhow::{anyhow, bail, Context};
+use indexmap::IndexMap;
 use lazy_static::lazy_static;
 use regex::Regex;
 use serde::{Deserialize, Serialize};
@@ -432,7 +433,7 @@ pub struct 配方說明 {
     #[serde(default)]
     pub install: Option<安裝規則>,
     #[serde(default)]
-    pub params: BTreeMap<String, 參數定義>,
+    pub params: IndexMap<String, 參數定義>,
     #[serde(default)]
     pub steps: Vec<處方步驟>,
 }
@@ -538,7 +539,7 @@ pub struct 名錄配方項 {
     #[serde(default)]
     pub install: Option<安裝規則>,
     #[serde(default)]
-    pub params: BTreeMap<String, 參數定義>,
+    pub params: IndexMap<String, 參數定義>,
     #[serde(default)]
     pub steps: Vec<處方步驟>,
 }
@@ -569,7 +570,7 @@ impl 名錄配方項 {
 #[serde(deny_unknown_fields)]
 pub struct 配方名錄 {
     #[serde(default)]
-    pub recipes: BTreeMap<String, 名錄配方項>,
+    pub recipes: IndexMap<String, 名錄配方項>,
 }
 
 impl 配方名錄 {
@@ -702,7 +703,7 @@ pub struct 工作區配置 {
     #[serde(default)]
     pub catalogs: Vec<String>,
     #[serde(default)]
-    pub profile: BTreeMap<String, 場地配置檔>,
+    pub profile: IndexMap<String, 場地配置檔>,
 }
 
 impl 工作區配置 {

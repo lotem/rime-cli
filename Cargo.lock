@@ -897,6 +897,8 @@ checksum = "d466e9454f08e4a911e14806c24e16fba1b4c121d1ea474396f396069cf949d9"
 dependencies = [
  "equivalent",
  "hashbrown",
+ "serde",
+ "serde_core",
 ]
 
 [[package]]
@@ -1508,10 +1510,12 @@ version = "0.1.0"
 dependencies = [
  "anyhow",
  "claims",
+ "console",
  "curl",
  "env_logger",
  "git2",
  "git2-curl",
+ "indexmap",
  "indicatif",
  "lazy_static",
  "librime-sys",

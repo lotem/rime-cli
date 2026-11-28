@@ -2,10 +2,10 @@ use std::path::PathBuf;
 use structopt::StructOpt;
 
 use rime::{
-    frontend, get_rime, 下載參數, 加入輸入方案列表, 安裝源, 工作場地, 工作區配置, 展開家目錄,
-    展開處方計劃, 執行配方計劃, 測試輸入法固件, 解析安裝參數, 製備輸入法固件, 計劃動作,
-    設置引擎構建與整備參數, 處方執行選項, 選擇輸入方案, 載入工作區名錄, 配置補丁,
-    部署輸入法固件, 默認工作區, 顯式場地標記,
+    frontend, get_rime, 下載參數, 交互選擇配方, 加入輸入方案列表, 安裝源, 工作場地, 工作區配置,
+    展開家目錄, 展開處方計劃, 整理名錄條目, 按名錄執行配方計劃, 格式化名錄列表, 測試輸入法固件,
+    解析安裝參數, 製備輸入法固件, 計劃動作, 設置引擎構建與整備參數, 處方執行選項, 選擇輸入方案,
+    載入工作區名錄, 配置補丁, 部署輸入法固件, 默認工作區, 顯式場地標記,
 };
 
 #[derive(Debug, StructOpt)]
@@ -170,6 +170,9 @@ enum 子命令 {
     Deploy,
     /// 下載配方包與其傳遞依賴 (無參數時自動讀取當前目錄 recipe.toml)
     Download {
+        /// 打開交互式配方選單 (可選傳入關鍵字或 :preset 等元配方縮小候選範圍)
+        #[structopt(short = "s", long = "select")]
+        選單: bool,
         /// 要下載的配方引用與參數 (如 :preset, :octagram schema=luna_pinyin variant=hans, ., .:name)
         recipes: Vec<String>,
         #[structopt(flatten)]
@@ -194,6 +197,9 @@ enum 子命令 {
         /// 僅展開並預覽執行計劃, 不改動工作區文件
         #[structopt(long = "dry-run")]
         白跑: bool,
+        /// 打開交互式配方選單 (可選傳入關鍵字或 :preset 等元配方縮小候選範圍)
+        #[structopt(short = "s", long = "select")]
+        選單: bool,
         /// 安裝完畢後順帶構建輸入法固件
         #[structopt(long = "build")]
         構建: bool,
@@ -204,6 +210,14 @@ enum 子命令 {
         recipes: Vec<String>,
         #[structopt(flatten)]
         下載選項: 下載選項,
+    },
+    /// 列出當前工作區生效名錄中的配方與參數說明
+    List {
+        /// 顯示完整倉庫名片, 依賴與參數詳情
+        #[structopt(short = "l", long = "long")]
+        詳情: bool,
+        /// 可選篩選關鍵字或元配方名 (如 pinyin, :preset, :octagram)
+        keywords: Vec<String>,
     },
     /// 新建配方
     New {
@@ -333,9 +347,17 @@ fn main() -> anyhow::Result<()> {
             }
             部署輸入法固件(&場地.整備場地, &目標場地)?;
         }
-        子命令::Download { recipes, 下載選項 } => {
+        子命令::Download {
+            選單,
+            recipes,
+            下載選項,
+        } => {
             let 當前目錄 = std::env::current_dir().ok();
-            let 步驟列表 = 解析安裝參數(&recipes, 當前目錄.as_deref())?;
+            let 預解析步驟 = if 選單 {
+                None
+            } else {
+                Some(解析安裝參數(&recipes, 當前目錄.as_deref())?)
+            };
             let 選項 = 處方執行選項 {
                 不下載: false,
                 白跑: false,
@@ -348,6 +370,17 @@ fn main() -> anyhow::Result<()> {
                 &場地.下載場地,
                 &選項,
             )?;
+            let 步驟列表 = match 預解析步驟 {
+                Some(步驟) => 步驟,
+                None => {
+                    let 已選步驟 = 交互選擇配方(&名錄, "下載", &recipes)?;
+                    if 已選步驟.is_empty() {
+                        log::info!("已取消選擇, 未下載任何配方");
+                        return Ok(());
+                    }
+                    已選步驟
+                }
+            };
             let 計劃 = 展開處方計劃(&步驟列表, &名錄, 當前目錄.as_deref(), &場地.下載場地, &選項)?;
             let 已下載數 = 計劃
                 .iter()
@@ -376,20 +409,42 @@ fn main() -> anyhow::Result<()> {
         子命令::Install {
             不下載,
             白跑,
+            選單,
             構建,
             部署,
             recipes,
             下載選項,
         } => {
             let 當前目錄 = std::env::current_dir().ok();
-            let 步驟列表 = 解析安裝參數(&recipes, 當前目錄.as_deref())?;
+            let 預解析步驟 = if 選單 {
+                None
+            } else {
+                Some(解析安裝參數(&recipes, 當前目錄.as_deref())?)
+            };
             let 選項 = 處方執行選項 {
                 不下載,
                 白跑,
                 下載參數: 下載參數::from(&下載選項),
                 本地配方目錄: 當前目錄,
             };
-            let 結果 = 執行配方計劃(&步驟列表, &工作區配置, &場地, &選項)?;
+            let 名錄 = 載入工作區名錄(
+                &工作區配置,
+                Some(&場地.工作區),
+                &場地.下載場地,
+                &選項,
+            )?;
+            let 步驟列表 = match 預解析步驟 {
+                Some(步驟) => 步驟,
+                None => {
+                    let 已選步驟 = 交互選擇配方(&名錄, "安裝", &recipes)?;
+                    if 已選步驟.is_empty() {
+                        log::info!("已取消選擇, 未安裝任何配方");
+                        return Ok(());
+                    }
+                    已選步驟
+                }
+            };
+            let 結果 = 按名錄執行配方計劃(&步驟列表, &名錄, &場地, &選項)?;
             if 白跑 {
                 for (序號, 動作) in 結果.計劃.iter().enumerate() {
                     println!("{:>2}. {}", 序號 + 1, 動作);
@@ -440,6 +495,24 @@ fn main() -> anyhow::Result<()> {
                 }
                 部署輸入法固件(&場地.整備場地, &目標場地)?;
             }
+        }
+        子命令::List { 詳情, keywords } => {
+            let 當前目錄 = std::env::current_dir().ok();
+            let 選項 = 處方執行選項 {
+                不下載: true,
+                白跑: true,
+                本地配方目錄: 當前目錄,
+                ..Default::default()
+            };
+            let 名錄 = 載入工作區名錄(
+                &工作區配置,
+                Some(&場地.工作區),
+                &場地.下載場地,
+                &選項,
+            )?;
+            let 候選 = 整理名錄條目(&名錄, &keywords)?;
+            let 按分類分組 = keywords.iter().all(|s| s.trim().is_empty());
+            print!("{}", 格式化名錄列表(&候選, 詳情, 按分類分組));
         }
         子命令::Patch { config, key, value } => {
             設置引擎構建與整備參數(&場地.源碼場地, &場地.整備場地)?;

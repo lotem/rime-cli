@@ -23,11 +23,13 @@ git2 = { version = "0.20.0", features = ["vendored-libgit2", "vendored-openssl"]
 git2-curl = "0.21.0"
 curl = "0.4"
 tempfile = "3.17.1"
+console = "0.15"
+indexmap = { version = "2", features = ["serde"] }
 indicatif = "0.17.11"
 regex = "1.11.1"
 reqwest = { version = "0.11", features = ["json", "blocking"] }
 serde = { version = "1.0", features = ["derive"] }
-toml = "0.9"
+toml = { version = "0.9", features = ["preserve_order"] }
 tokio = { version = "1", features = ["full"] }
 sha2 = "0.10"
 
