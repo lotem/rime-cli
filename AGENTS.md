@@ -20,7 +20,10 @@
 
 ## 項目架構約定
 
-- **工作區與四場地管線** (`main.rs` 全局場地參數):
+- **Cargo Workspace 雙包結構**:
+  - `crates/rime-plum` (`rime-plum` crate): 純 Rust 庫 (不依賴命令行與終端 TUI 庫), 負責配方名錄, 依賴規劃, 下載安裝, 補丁構建與前端部署, 供 `rime-cli` 與圖形前端共用.
+  - 根目錄 (`rime-cli` crate, `[[bin]] name = "rime"`): 薄殼命令行入口 (`src/main.rs`) 與終端交互界面 (`src/ui.rs`).
+- **工作區與四場地管線** (`src/main.rs` 全局場地參數):
   - `RIME_WORKSPACE` (`--workspace`, 默認 `~/.rime`): 全局工作區根路徑, 下設本機配置文件 `<RIME_WORKSPACE>/config.toml` (存儲本機 `[profile.*]` 與默認 `catalogs`, 搭配全局 `--profile`) 及以下四個場地.
   - `DOWNLOAD_DIR` (`--download-dir`, 默認 `<RIME_WORKSPACE>/pkg`): 配方包 Git 倉庫本地緩存.
   - `SOURCE_DIR` (`--source-dir`, 默認 `<RIME_WORKSPACE>/src`): 編譯期源文件 (`*.yaml`, 非文檔 `*.txt`).
@@ -31,10 +34,10 @@
 
 ## 構建與測試指引
 
-- **依賴環境變量** (詳見 `Makefile.toml`):
-  - macOS / Windows 編譯與測試需指定 `LIBRIME_INCLUDE_DIR="${PWD}/librime/dist/include"` 與 `LIBRIME_LIB_DIR="${PWD}/librime/dist/lib"`.
+- **推薦方式 (`cargo-make`, 詳見 `Makefile.toml`)**:
+  - 直接運行 `cargo make build`, `cargo make test` (自動附帶 `--test-threads=1`), `cargo make clippy` (自動附帶 `--all-targets -- -D warnings`) 與 `cargo make run <子命令>`, 自動注入各平台 `librime` 環境變量且統一在工作區根目錄執行.
+- **手動 `cargo` 環境變量**:
+  - macOS / Windows 手動編譯與測試需指定 `LIBRIME_INCLUDE_DIR="${PWD}/librime/dist/include"` 與 `LIBRIME_LIB_DIR="${PWD}/librime/dist/lib"`.
   - macOS 需附帶 `RUSTFLAGS="-C link-arg=-Wl,-rpath,@executable_path"`; 直接運行 `./target/debug/rime` 需設置 `DYLD_FALLBACK_LIBRARY_PATH="${PWD}/librime/dist/lib"`.
-- **測試與靜態檢查**:
-  - 由於 `librime` 存在全局單例狀態, 建議以 `cargo test -- --test-threads=1` 運行單元測試以避免並發競態.
-  - 提交前應確保 `cargo clippy --all-targets -- -D warnings` 無警告通過.
+  - 由於 `librime` 存在全局單例狀態, 手動運行單元測試須附帶 `-- --test-threads=1`.
 - **跨平台 CI**: 修改 `Cargo.toml` 依賴與特性時, 須同時兼顧 `ubuntu-latest`, `macos-latest` 與 `windows-latest` (MSVC `+crt-static`) 三平台構建與打包.

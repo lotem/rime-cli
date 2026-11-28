@@ -1,5 +1,6 @@
 use std::path::{Path, PathBuf};
 
+pub mod catalog;
 pub mod deploy;
 pub mod download;
 pub mod frontend;
@@ -10,8 +11,8 @@ pub mod package;
 pub mod prescription;
 pub mod recipe;
 pub mod rime_levers;
-pub mod ui;
 
+pub use catalog::{名錄候選項, 整理名錄條目, 配方分類};
 pub use deploy::部署輸入法固件;
 pub use download::{下載參數, 下載配方包, 檢出倉庫分支};
 pub use frontend::{前端信息, 前端選擇, 前端類型, 探測全部前端, 解析前端};
@@ -29,9 +30,6 @@ pub use recipe::配方名片;
 pub use rime_levers::{
     加入輸入方案列表, 測試輸入法固件, 製備輸入法固件, 設置引擎構建與整備參數, 選擇輸入方案,
     配置補丁,
-};
-pub use ui::{
-    交互選擇配方, 名錄候選項, 整理名錄條目, 文本選擇配方, 格式化名錄列表, 解析編號選擇, 配方分類,
 };
 
 pub(crate) fn 用戶家目錄() -> Option<PathBuf> {

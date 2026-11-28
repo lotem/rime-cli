@@ -2,7 +2,7 @@
 
 Rime 輸入法配方管理器與數據構建工具, 集成 `librime` 編譯, 補丁與測試能力, 幫助輸入方案作者與用家以配方爲單位創作, 分發, 離線構建並安全部署 Rime 配置.
 
-同時提供 Rust 庫接口 (`rime` crate), 可作爲圖形配置程序或 CI 流水線的後端. 完整架構設計與工作區管線詳見 [DESIGN.md](DESIGN.md).
+本倉庫以 Cargo Workspace 提供純庫包 (`rime-plum`, 位於 [crates/rime-plum](crates/rime-plum)) 與命令行包 (`rime-cli`, 二進制名 `rime`), 可作爲圖形配置程序或 CI 流水線的後端, 並與未來的 `rime` 核心引擎庫無衝突並存. 完整架構設計與工作區管線詳見 [DESIGN.md](DESIGN.md).
 
 ## 快速上手
 
@@ -108,23 +108,14 @@ rime deploy --frontend auto
 
 ## 開發構建與測試
 
-使用 `cargo-make` 下載對應平台的 `librime` 預編譯庫並構建 (詳見 [Makefile.toml](Makefile.toml)):
+推薦使用 `cargo-make` (詳見 [Makefile.toml](Makefile.toml)), 會自動注入各平台的 `librime` 路徑與編譯選項:
 
 ```bash
-cargo make pre-build
-cargo build
+cargo make pre-build   # 下載或安裝對應平台的 librime 依賴
+cargo make build       # 構建工作區 (rime-plum 與 rime-cli)
+cargo make test        # 單線程運行全部單元測試 (避免 librime 單例競態)
+cargo make clippy      # 嚴格靜態檢查 (-D warnings)
+cargo make run list    # 運行 rime 命令行工具
 ```
 
-macOS / Windows 手動編譯與測試需指定 `librime` 頭文件與庫路徑:
-
-```bash
-LIBRIME_INCLUDE_DIR="${PWD}/librime/dist/include" \
-LIBRIME_LIB_DIR="${PWD}/librime/dist/lib" \
-RUSTFLAGS="-C link-arg=-Wl,-rpath,@executable_path" \
-cargo test -- --test-threads=1
-
-LIBRIME_INCLUDE_DIR="${PWD}/librime/dist/include" \
-LIBRIME_LIB_DIR="${PWD}/librime/dist/lib" \
-RUSTFLAGS="-C link-arg=-Wl,-rpath,@executable_path" \
-cargo clippy --all-targets -- -D warnings
-```
+若不使用 `cargo-make`, macOS / Windows 手動執行 `cargo` 時需自行設置 `LIBRIME_INCLUDE_DIR="${PWD}/librime/dist/include"` 與 `LIBRIME_LIB_DIR="${PWD}/librime/dist/lib"` (macOS 另需 `RUSTFLAGS="-C link-arg=-Wl,-rpath,@executable_path"`; 直接運行 `./target/debug/rime` 需設置 `DYLD_FALLBACK_LIBRARY_PATH="${PWD}/librime/dist/lib"`).

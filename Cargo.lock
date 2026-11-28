@@ -1511,8 +1511,19 @@ dependencies = [
  "anyhow",
  "claims",
  "console",
- "curl",
  "env_logger",
+ "log",
+ "rime-plum",
+ "structopt",
+]
+
+[[package]]
+name = "rime-plum"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "claims",
+ "curl",
  "git2",
  "git2-curl",
  "indexmap",
@@ -1525,7 +1536,6 @@ dependencies = [
  "serde",
  "sevenz-rust2",
  "sha2",
- "structopt",
  "tempfile",
  "tokio",
  "toml",

@@ -1,12 +1,15 @@
+mod ui;
+
 use std::path::PathBuf;
 use structopt::StructOpt;
 
-use rime::{
-    frontend, get_rime, 下載參數, 交互選擇配方, 加入輸入方案列表, 安裝源, 展開家目錄, 展開處方計劃,
-    工作區配置, 工作場地, 按名錄執行配方計劃, 整理名錄條目, 格式化名錄列表, 測試輸入法固件,
-    處方執行選項, 製備輸入法固件, 解析安裝參數, 計劃動作, 設置引擎構建與整備參數, 載入工作區名錄,
-    選擇輸入方案, 部署輸入法固件, 配置補丁, 顯式場地標記, 默認工作區,
+use rime_plum::{
+    frontend, get_rime, 下載參數, 加入輸入方案列表, 安裝源, 展開家目錄, 展開處方計劃, 工作區配置,
+    工作場地, 按名錄執行配方計劃, 整理名錄條目, 測試輸入法固件, 處方執行選項, 製備輸入法固件,
+    解析安裝參數, 計劃動作, 設置引擎構建與整備參數, 載入工作區名錄, 選擇輸入方案, 部署輸入法固件,
+    配置補丁, 顯式場地標記, 默認工作區,
 };
+use ui::{交互選擇配方, 格式化名錄列表};
 
 #[derive(Debug, StructOpt)]
 struct 場地參數 {
@@ -262,8 +265,8 @@ fn 初始化日誌(靜默: bool, 詳細: u8) {
         "error"
     } else {
         match 詳細 {
-            0 => "warn,rime=info",
-            1 => "warn,rime=debug",
+            0 => "warn,rime=info,rime_plum=info",
+            1 => "warn,rime=debug,rime_plum=debug",
             _ => "debug",
         }
     };

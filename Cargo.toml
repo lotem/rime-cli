@@ -1,11 +1,30 @@
-[package]
-name = "rime-cli"
+[workspace]
+members = ["crates/rime-plum"]
+default-members = [".", "crates/rime-plum"]
+resolver = "2"
+
+[workspace.package]
 version = "0.1.0"
 edition = "2021"
+authors = ["Rime Developers"]
+license = "MIT"
+repository = "https://github.com/lotem/rime-cli"
+homepage = "https://rime.im"
+keywords = ["rime", "input-method", "ime", "plum", "recipe"]
 
-[lib]
-name = "rime"
-path = "src/lib.rs"
+[package]
+name = "rime-cli"
+description = "Rime input method recipe manager CLI"
+readme = "README.md"
+version.workspace = true
+edition.workspace = true
+authors.workspace = true
+license.workspace = true
+repository.workspace = true
+homepage.workspace = true
+keywords.workspace = true
+categories = ["command-line-utilities", "text-processing"]
+include = ["src/**", "build.rs", "Cargo.toml", "README.md", "LICENSE"]
 
 [[bin]]
 name = "rime"
@@ -13,31 +32,11 @@ path = "src/main.rs"
 
 [dependencies]
 anyhow = "1.0.96"
-env_logger = "0.11.6"
-librime-sys = "0.5.0"
-log = "0.4.26"
-structopt = "0.3.26"
-claims = "0.8.0"
-lazy_static = "1.5.0"
-git2 = { version = "0.20.0", features = ["vendored-libgit2", "vendored-openssl"] }
-git2-curl = "0.21.0"
-curl = "0.4"
-tempfile = "3.17.1"
 console = "0.15"
-indexmap = { version = "2", features = ["serde"] }
-indicatif = "0.17.11"
-regex = "1.11.1"
-reqwest = { version = "0.11", features = ["json", "blocking"] }
-serde = { version = "1.0", features = ["derive"] }
-toml = { version = "0.9", features = ["preserve_order"] }
-tokio = { version = "1", features = ["full"] }
-sha2 = "0.10"
+env_logger = "0.11.6"
+log = "0.4.26"
+rime-plum = { version = "0.1.0", path = "crates/rime-plum" }
+structopt = "0.3.26"
 
-[target.'cfg(not(target_os = "macos"))'.dependencies]
-curl = { version = "0.4", features = ["static-curl"] }
-
-[target."cfg(windows)".dependencies]
-sevenz-rust2 = "0.12.1"
-winreg = "0.55.0"
-windows = { version = "0.60.0", features = ["Win32_System", "Win32", "Win32_System_SystemInformation" ] }
-windows-version = "0.1.3"
+[dev-dependencies]
+claims = "0.8.0"

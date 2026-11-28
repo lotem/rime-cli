@@ -1,3 +1,8 @@
+[config]
+# 根 Cargo.toml 已通過 default-members 覆蓋全工作區成員, 統一在工作區根目錄執行各任務,
+# 避免 cargo-make 切入子目錄導致 librime 路徑與打包路徑錯位.
+default_to_workspace = false
+
 [env]
 # 用於下載, 打包任務的 RIME 版本號變量. 請同時更新下載任務中的文件名, 校驗和.
 RIME_VERSION = "1.17.0"
@@ -8,6 +13,31 @@ LIBRIME_LIB_DIR = { value = "${CARGO_MAKE_WORKING_DIRECTORY}/librime/dist/lib", 
 
 # macOS 專屬變量
 RUSTFLAGS = { value = "-C link-arg=-Wl,-rpath,@executable_path", condition = { platforms = ["mac"] } }
+
+[tasks.build]
+description = "構建工作區全部成員 (rime-plum 與 rime-cli)"
+command = "cargo"
+args = ["build", "${@}"]
+
+[tasks.build-release]
+description = "構建發佈版工作區全部成員"
+command = "cargo"
+args = ["build", "--release", "${@}"]
+
+[tasks.test]
+description = "單線程運行工作區全部單元測試 (避免 librime 全局單例並發競態)"
+command = "cargo"
+args = ["test", "--", "--test-threads=1", "${@}"]
+
+[tasks.clippy]
+description = "執行嚴格靜態檢查 (所有目標零警告)"
+command = "cargo"
+args = ["clippy", "--all-targets", "--", "-D", "warnings"]
+
+[tasks.run]
+description = "運行 rime 命令行工具 (例如: cargo make run list)"
+command = "cargo"
+args = ["run", "--", "${@}"]
 
 [tasks.pre-build]
 description = "編譯前的預處理 -- 安裝 Linux 系統依賴或觸發 Mac/Windows 的 librime 下載"

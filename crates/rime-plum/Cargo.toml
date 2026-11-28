@@ -1,0 +1,43 @@
+[package]
+name = "rime-plum"
+description = "Rime input method recipe manager, catalog resolver, offline builder, and deployer library (/plum/ 2.0)"
+readme = "README.md"
+version.workspace = true
+edition.workspace = true
+authors.workspace = true
+license.workspace = true
+repository.workspace = true
+homepage.workspace = true
+keywords.workspace = true
+categories = ["localization", "text-processing"]
+include = ["src/**", "build.rs", "Cargo.toml", "README.md", "LICENSE"]
+
+[dependencies]
+anyhow = "1.0.96"
+curl = "0.4"
+git2 = { version = "0.20.0", features = ["vendored-libgit2", "vendored-openssl"] }
+git2-curl = "0.21.0"
+indexmap = { version = "2", features = ["serde"] }
+indicatif = "0.17.11"
+lazy_static = "1.5.0"
+librime-sys = "0.5.0"
+log = "0.4.26"
+regex = "1.11.1"
+reqwest = { version = "0.11", features = ["json", "blocking"] }
+serde = { version = "1.0", features = ["derive"] }
+sha2 = "0.10"
+tokio = { version = "1", features = ["full"] }
+toml = { version = "0.9", features = ["preserve_order"] }
+
+[dev-dependencies]
+claims = "0.8.0"
+tempfile = "3.17.1"
+
+[target.'cfg(not(target_os = "macos"))'.dependencies]
+curl = { version = "0.4", features = ["static-curl"] }
+
+[target."cfg(windows)".dependencies]
+sevenz-rust2 = "0.12.1"
+windows = { version = "0.60.0", features = ["Win32_System", "Win32", "Win32_System_SystemInformation"] }
+windows-version = "0.1.3"
+winreg = "0.55.0"
