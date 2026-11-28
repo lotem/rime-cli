@@ -5,14 +5,16 @@ use std::fmt;
 use std::path::{Path, PathBuf};
 
 use crate::download::{下載參數, 下載配方包, 檢出倉庫分支};
-use crate::install::{按規則安裝配方, 安裝統計, 從目錄安裝配方};
+use crate::install::{安裝統計, 從目錄安裝配方, 按規則安裝配方};
 use crate::manifest::{
-    工作區配置, 展開佔位符, 安裝規則, 是本地路徑引用, 補丁定義, 處方步驟, 配方名錄, 配方引用,
+    安裝規則, 展開佔位符, 工作區配置, 是本地路徑引用, 處方步驟, 補丁定義, 配方名錄, 配方引用,
     配方說明, 配方調用,
 };
 use crate::package::配方包;
 use crate::recipe::配方名片;
-use crate::rime_levers::{加入輸入方案列表, 設置引擎構建與整備參數, 選擇輸入方案, 配置補丁};
+use crate::rime_levers::{
+    加入輸入方案列表, 設置引擎構建與整備參數, 選擇輸入方案, 配置補丁
+};
 use crate::{展開家目錄, 工作場地};
 
 /// 執行用家處方時的選項
@@ -249,7 +251,9 @@ pub fn 按名錄執行配方計劃(
 
     for 動作 in &計劃 {
         match 動作 {
-            計劃動作::安裝配方 { 來源, 安裝規則 } => {
+            計劃動作::安裝配方 {
+                來源, 安裝規則
+            } => {
                 結果.安裝統計 += match 來源 {
                     安裝源::配方名片(名片) => 按規則安裝配方(
                         名片,
@@ -343,9 +347,9 @@ fn 解析可選安裝源(
     基準目錄: Option<&Path>,
 ) -> anyhow::Result<Option<安裝源>> {
     match 源.map(str::trim).filter(|s| !s.is_empty()) {
-        Some(文本) if 是本地路徑引用(文本) => {
-            Ok(Some(安裝源::本地目錄(規範化本地路徑(文本, 基準目錄))))
-        }
+        Some(文本) if 是本地路徑引用(文本) => Ok(Some(安裝源::本地目錄(
+            規範化本地路徑(文本, 基準目錄),
+        ))),
         Some(名片文本) => 名片文本
             .parse::<配方名片>()
             .with_context(|| format!("配方 [{}] 的 source 配方名片無效", 配方名))
@@ -422,7 +426,8 @@ struct 計劃展開器<'a> {
 impl 計劃展開器<'_> {
     fn 確保倉庫就緒(&mut self, 名片: &配方名片) -> anyhow::Result<PathBuf> {
         let 倉庫紐 = (名片.方家.clone(), 名片.名字.clone());
-        if !self.選項.不下載 && !self.選項.白跑 && !self.已同步倉庫.contains(&倉庫紐) {
+        if !self.選項.不下載 && !self.選項.白跑 && !self.已同步倉庫.contains(&倉庫紐)
+        {
             下載配方包(
                 std::slice::from_ref(名片),
                 self.下載場地,
@@ -637,13 +642,12 @@ impl 計劃展開器<'_> {
                     );
                 };
 
-                let 安裝目標 = if let Some(目標源) = 解析可選安裝源(
-                    原始引用,
-                    說明.recipe.source.as_deref(),
-                    Some(&倉庫路徑),
-                )? {
+                let 安裝目標 = if let Some(目標源) =
+                    解析可選安裝源(原始引用, 說明.recipe.source.as_deref(), Some(&倉庫路徑))?
+                {
                     if 目標源 != 倉庫來源 {
-                        let 結果 = self.準備安裝源並加載說明(&目標源, 說明, 來自倉庫名錄)?;
+                        let 結果 =
+                            self.準備安裝源並加載說明(&目標源, 說明, 來自倉庫名錄)?;
                         說明 = 結果.說明;
                     }
                     Some(目標源)
@@ -806,7 +810,9 @@ impl 計劃展開器<'_> {
                 所在倉庫,
                 基準目錄,
             ),
-            處方步驟::調用配方(調用) => self.展開配方調用(調用, 名錄, 所在倉庫, 基準目錄),
+            處方步驟::調用配方(調用) => {
+                self.展開配方調用(調用, 名錄, 所在倉庫, 基準目錄)
+            }
             處方步驟::加入方案(s) => {
                 self.計劃.push(計劃動作::加入方案(s.add.clone()));
                 Ok(())
@@ -941,7 +947,10 @@ mod tests {
     use std::fs;
 
     fn 簡寫步驟(列表: &[&str]) -> Vec<處方步驟> {
-        列表.iter().map(|s| 處方步驟::簡寫配方((*s).into())).collect()
+        列表
+            .iter()
+            .map(|s| 處方步驟::簡寫配方((*s).into()))
+            .collect()
     }
 
     #[test]

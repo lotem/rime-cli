@@ -50,9 +50,12 @@ pub fn 是本地路徑引用(文本: &str) -> bool {
 /// 判斷字符串是否爲合法的配方參數紐 (`[A-Za-z0-9_\-\u{4E00}-\u{9FFF}]+`, 與佔位符規則一致)
 fn 是合法參數紐(紐: &str) -> bool {
     !紐.is_empty()
-        && 紐
-            .chars()
-            .all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '-' || ('\u{4E00}'..='\u{9FFF}').contains(&c))
+        && 紐.chars().all(|c| {
+            c.is_ascii_alphanumeric()
+                || c == '_'
+                || c == '-'
+                || ('\u{4E00}'..='\u{9FFF}').contains(&c)
+        })
 }
 
 /// 若詞元爲 `紐=值` 形式的配方參數賦值 (紐須爲純參數標識符, 不含路徑或冒號), 返回 `(紐, 值)`
@@ -69,16 +72,17 @@ pub fn 解析參數賦值(詞: &str) -> Option<(&str, &str)> {
 /// - 配方引用後緊跟的 `紐=值` 詞元自動歸屬於前一個配方;
 /// - 零參數或全部爲 `紐=值` 時, 若當前目錄存在 `recipe.toml`, 自動歸屬當前目錄 `.`;
 /// - 參數出現在目標配方之前或同一配方重複賦值時報錯防呆.
-pub fn 解析安裝參數(參數列表: &[String], 當前目錄: Option<&Path>) -> anyhow::Result<Vec<處方步驟>> {
+pub fn 解析安裝參數(
+    參數列表: &[String],
+    當前目錄: Option<&Path>,
+) -> anyhow::Result<Vec<處方步驟>> {
     let 當前目錄有配方 = || 當前目錄.is_some_and(|dir| dir.join("recipe.toml").is_file());
 
     if 參數列表.is_empty() {
         if 當前目錄有配方() {
             return Ok(vec![處方步驟::簡寫配方(".".into())]);
         }
-        bail!(
-            "當前目錄未找到 recipe.toml, 請指定要處理的配方引用 (如 :preset, luna-pinyin 或 .)"
-        );
+        bail!("當前目錄未找到 recipe.toml, 請指定要處理的配方引用 (如 :preset, luna-pinyin 或 .)");
     }
 
     if 參數列表.iter().all(|詞| 解析參數賦值(詞).is_some()) {
@@ -453,8 +457,7 @@ impl 配方說明 {
     pub fn 從文件讀取(路徑: &Path) -> anyhow::Result<Self> {
         let 原文 = fs::read_to_string(路徑)
             .with_context(|| format!("無法讀取配方說明文件: {}", 路徑.display()))?;
-        Self::從文本解析(&原文)
-            .with_context(|| format!("解析配方說明文件失敗: {}", 路徑.display()))
+        Self::從文本解析(&原文).with_context(|| format!("解析配方說明文件失敗: {}", 路徑.display()))
     }
 
     /// 校驗傳入參數並補全默認值, 返回完整的參數映射表
@@ -466,7 +469,11 @@ impl 配方說明 {
         for 紐 in 傳入參數.keys() {
             if !self.params.contains_key(紐) {
                 if self.params.is_empty() {
-                    bail!("配方 [{}] 不接受未知參數 [{}] (該配方不接受任何參數)", 配方名, 紐);
+                    bail!(
+                        "配方 [{}] 不接受未知參數 [{}] (該配方不接受任何參數)",
+                        配方名,
+                        紐
+                    );
                 }
                 let 可接受: Vec<&str> = self.params.keys().map(String::as_str).collect();
                 bail!(
@@ -480,10 +487,7 @@ impl 配方說明 {
 
         let mut 結果 = BTreeMap::new();
         for (紐, 定義) in &self.params {
-            let 值 = 傳入參數
-                .get(紐)
-                .cloned()
-                .or_else(|| 定義.default.clone());
+            let 值 = 傳入參數.get(紐).cloned().or_else(|| 定義.default.clone());
             match 值 {
                 Some(v) => {
                     if !定義.values.is_empty() && !定義.values.contains(&v) {
@@ -586,8 +590,7 @@ impl 配方名錄 {
     pub fn 從文件讀取(路徑: &Path) -> anyhow::Result<Self> {
         let 原文 = fs::read_to_string(路徑)
             .with_context(|| format!("無法讀取配方名錄文件: {}", 路徑.display()))?;
-        Self::從文本解析(&原文)
-            .with_context(|| format!("解析配方名錄文件失敗: {}", 路徑.display()))
+        Self::從文本解析(&原文).with_context(|| format!("解析配方名錄文件失敗: {}", 路徑.display()))
     }
 
     /// 合併附加名錄, 同名配方條目由新名錄覆蓋
@@ -618,7 +621,9 @@ pub struct 場地配置檔 {
 
 impl 場地配置檔 {
     /// 以當前配置檔作爲默認基線, 保留用家在命令行或環境變量中顯式指定的場地設定
-    pub fn 套用至(&self, 基準: &工作場地, 顯式覆蓋: &顯式場地標記) -> 工作場地 {
+    pub fn 套用至(
+        &self, 基準: &工作場地, 顯式覆蓋: &顯式場地標記
+    ) -> 工作場地 {
         let mut 結果 = 基準.clone();
         if !顯式覆蓋.工作區 {
             if let Some(ref p) = self.workspace {
@@ -729,7 +734,10 @@ impl 工作區配置 {
     }
 
     /// 根據名稱選取配置檔; 未指定時嘗試使用 `[profile.default]`
-    pub fn 選取配置檔(&self, 配置檔名: Option<&str>) -> anyhow::Result<Option<&場地配置檔>> {
+    pub fn 選取配置檔(
+        &self,
+        配置檔名: Option<&str>,
+    ) -> anyhow::Result<Option<&場地配置檔>> {
         match 配置檔名 {
             Some(名稱) => self.profile.get(名稱).map(Some).ok_or_else(|| {
                 let 可選: Vec<&str> = self.profile.keys().map(String::as_str).collect();
@@ -749,7 +757,9 @@ impl 工作區配置 {
 }
 
 /// 將模板字符串中的 `{param}` 佔位符替換爲實際參數值
-pub fn 展開佔位符(模板: &str, 參數表: &BTreeMap<String, String>) -> anyhow::Result<String> {
+pub fn 展開佔位符(
+    模板: &str, 參數表: &BTreeMap<String, String>
+) -> anyhow::Result<String> {
     let mut 缺失參數: Option<String> = None;
     let 展開結果 = 佔位符正則.replace_all(模板, |caps: &regex::Captures| {
         let 紐 = &caps[1];
@@ -832,7 +842,9 @@ patch = { config = "default", key = "menu/page_size", value = "9" }
         }
 
         // 配方中嚴格禁止夾帶本機環境 [profile.*] 或未知步驟字段
-        assert_err!(配方說明::從文本解析("[profile.default]\nfrontend = \"squirrel\"\n"));
+        assert_err!(配方說明::從文本解析(
+            "[profile.default]\nfrontend = \"squirrel\"\n"
+        ));
         assert_err!(配方說明::從文本解析("steps = [{ bogus = 1 }]"));
 
         // 本機工作區配置 (config.toml) 承載 catalogs 與 [profile.*], 禁止混入 steps
@@ -848,13 +860,11 @@ target_dir = "/tmp/emacs-rime"
         let 配置 = assert_ok!(工作區配置::從文本解析(配置原文));
         assert_eq!(配置.catalogs, vec!["rime/rime-recipes"]);
         assert_eq!(
-            assert_ok!(配置.選取配置檔(None))
-                .and_then(|p| p.frontend.as_deref()),
+            assert_ok!(配置.選取配置檔(None)).and_then(|p| p.frontend.as_deref()),
             Some("auto")
         );
         assert_eq!(
-            assert_ok!(配置.選取配置檔(Some("emacs-rime")))
-                .and_then(|p| p.target_dir.as_deref()),
+            assert_ok!(配置.選取配置檔(Some("emacs-rime"))).and_then(|p| p.target_dir.as_deref()),
             Some(Path::new("/tmp/emacs-rime"))
         );
         assert_err!(配置.選取配置檔(Some("missing")));
@@ -1030,8 +1040,8 @@ patch = { config = "{schema}", key = "grammar", value = "{__include: grammar:/{v
         // 針對舊式冒號行內傳參應報錯並給出空格傳參提示
         let 提示1 = assert_err!(配方引用::解析("emoji:customize:schema=luna_pinyin")).to_string();
         assert!(提示1.contains("emoji:customize schema=luna_pinyin"));
-        let 提示2 = assert_err!(配方引用::解析(":octagram:schema=luna_pinyin,variant=hans"))
-            .to_string();
+        let 提示2 =
+            assert_err!(配方引用::解析(":octagram:schema=luna_pinyin,variant=hans")).to_string();
         assert!(提示2.contains(":octagram schema=luna_pinyin variant=hans"));
         let 提示3 = assert_err!(配方引用::解析("octagram:schema=luna_pinyin")).to_string();
         assert!(提示3.contains("octagram schema=luna_pinyin"));
@@ -1062,7 +1072,10 @@ patch = { config = "{schema}", key = "grammar", value = "{__include: grammar:/{v
         match &步驟[0] {
             處方步驟::調用配方(調用) => {
                 assert_eq!(調用.recipe, ":octagram");
-                assert_eq!(調用.params.get("schema").map(String::as_str), Some("luna_pinyin"));
+                assert_eq!(
+                    調用.params.get("schema").map(String::as_str),
+                    Some("luna_pinyin")
+                );
                 assert_eq!(調用.params.get("variant").map(String::as_str), Some("hans"));
                 assert_eq!(
                     調用.params.get("include").map(String::as_str),
@@ -1071,8 +1084,14 @@ patch = { config = "{schema}", key = "grammar", value = "{__include: grammar:/{v
                 assert_eq!(調用.params.get("tags").map(String::as_str), Some("a,b,c"));
                 assert_eq!(調用.params.get("expr").map(String::as_str), Some("k=v"));
                 assert_eq!(調用.params.get("prefix").map(String::as_str), Some(""));
-                assert_eq!(調用.params.get("title").map(String::as_str), Some("我的 方案"));
-                assert_eq!(調用.params.get("目標方案").map(String::as_str), Some("朙月拼音"));
+                assert_eq!(
+                    調用.params.get("title").map(String::as_str),
+                    Some("我的 方案")
+                );
+                assert_eq!(
+                    調用.params.get("目標方案").map(String::as_str),
+                    Some("朙月拼音")
+                );
             }
             other => panic!("預期調用配方, 實際得到: {:?}", other),
         }
@@ -1124,14 +1143,20 @@ patch = { config = "{schema}", key = "grammar", value = "{__include: grammar:/{v
             vec![處方步驟::簡寫配方(".".into())]
         );
         assert_eq!(
-            assert_ok!(解析安裝參數(&轉列表(&["variant=hans"]), Some(&配方目錄))),
+            assert_ok!(解析安裝參數(
+                &轉列表(&["variant=hans"]),
+                Some(&配方目錄)
+            )),
             vec![處方步驟::調用配方(配方調用 {
                 recipe: ".".into(),
                 params: BTreeMap::from([("variant".into(), "hans".into())]),
             })]
         );
         assert_err!(解析安裝參數(&[], Some(&空目錄)));
-        assert_err!(解析安裝參數(&轉列表(&["variant=hans"]), Some(&空目錄)));
+        assert_err!(解析安裝參數(
+            &轉列表(&["variant=hans"]),
+            Some(&空目錄)
+        ));
 
         // 4. 防呆: 參數出現在目標配方之前 (即便當前目錄有 recipe.toml) 必須報錯; 重複賦值必須報錯
         let 順序錯 = assert_err!(解析安裝參數(

@@ -161,8 +161,8 @@ fn 遍歷並按規則複製(
     排除匹配: &[Regex],
     統計: &mut 安裝統計,
 ) -> anyhow::Result<()> {
-    for 條目結果 in fs::read_dir(當前目錄)
-        .with_context(|| format!("無法讀取目錄: {}", 當前目錄.display()))?
+    for 條目結果 in
+        fs::read_dir(當前目錄).with_context(|| format!("無法讀取目錄: {}", 當前目錄.display()))?
     {
         let 條目 = 條目結果?;
         let 路徑 = 條目.path();

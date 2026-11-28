@@ -3,7 +3,9 @@ use console::{measure_text_width, style, truncate_str, Key, Term};
 use std::collections::{BTreeMap, HashSet};
 use std::io::{self, BufRead, IsTerminal, Write};
 
-use crate::manifest::{名錄配方項, 解析參數賦值, 處方步驟, 配方依賴, 配方名錄, 配方調用};
+use crate::manifest::{
+    名錄配方項, 處方步驟, 解析參數賦值, 配方依賴, 配方名錄, 配方調用
+};
 
 /// 名錄候選項的分組分類 (按展示先後排序)
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
@@ -35,7 +37,9 @@ pub struct 名錄候選項 {
 }
 
 impl 名錄候選項 {
-    fn 從名錄條目(標識: &str, 條目: &名錄配方項, 預填參數: BTreeMap<String, String>) -> Self {
+    fn 從名錄條目(
+        標識: &str, 條目: &名錄配方項, 預填參數: BTreeMap<String, String>
+    ) -> Self {
         let 分類 = if !條目.params.is_empty() {
             配方分類::可定製配方
         } else if 條目.source.is_none() {
@@ -134,7 +138,11 @@ fn 校驗預填參數(
     for (紐, 值) in 預填參數 {
         let Some(定義) = 條目.params.get(紐) else {
             if 條目.params.is_empty() {
-                bail!("配方 [{}] 不接受未知參數 [{}] (該配方不接受任何參數)", 調用引用, 紐);
+                bail!(
+                    "配方 [{}] 不接受未知參數 [{}] (該配方不接受任何參數)",
+                    調用引用,
+                    紐
+                );
             }
             let 可接受: Vec<&str> = 條目.params.keys().map(String::as_str).collect();
             bail!(
@@ -214,7 +222,10 @@ fn 收集元配方成員(
 /// 將配方名錄整理爲候選列表:
 /// - 不帶篩選詞時按分類穩定分組, 組內嚴格保持 TOML 源文件書寫順序;
 /// - 傳入命令行參數時嚴格遵循命令行參數順序 (元配方按其 `dependencies` 順序展開), 並支持附帶 `紐=值` 預填參數.
-pub fn 整理名錄條目(名錄: &配方名錄, 篩選詞: &[String]) -> anyhow::Result<Vec<名錄候選項>> {
+pub fn 整理名錄條目(
+    名錄: &配方名錄,
+    篩選詞: &[String],
+) -> anyhow::Result<Vec<名錄候選項>> {
     let mut 全局預填 = BTreeMap::new();
     let mut 請求列表: Vec<(String, BTreeMap<String, String>)> = Vec::new();
 
@@ -277,7 +288,8 @@ pub fn 整理名錄條目(名錄: &配方名錄, 篩選詞: &[String]) -> anyhow
         if let Some(條目) = 名錄.recipes.get(去冒號) {
             let 基準 = 名錄候選項::從名錄條目(去冒號, 條目, BTreeMap::new());
             校驗預填參數(&基準.調用引用, 條目, &顯式預填)?;
-            if 條目.source.is_none() && !條目.dependencies.is_empty() && 顯式預填.is_empty() {
+            if 條目.source.is_none() && !條目.dependencies.is_empty() && 顯式預填.is_empty()
+            {
                 let mut 有序成員 = Vec::new();
                 let mut 已訪問 = HashSet::new();
                 收集元配方成員(名錄, 去冒號, &mut 有序成員, &mut 已訪問);
@@ -353,7 +365,8 @@ fn 右補空格(文本: &str, 目標寬度: usize) -> String {
 }
 
 fn 格式化參數概要(條目: &名錄配方項) -> String {
-    條目.params
+    條目
+        .params
         .iter()
         .map(|(紐, 定義)| {
             let mut 片段 = String::new();
@@ -397,7 +410,9 @@ fn 格式化依賴項(依賴: &配方依賴) -> String {
 
 /// 格式化名錄條目列表, 供 `rime list` 與 `rime list --long` 輸出
 /// (`按分類分組` 爲 true 時印出 `[配方集]` 等分組標題; 爲 false 時嚴格按列表原序平鋪展示)
-pub fn 格式化名錄列表(候選列表: &[名錄候選項], 詳情模式: bool, 按分類分組: bool) -> String {
+pub fn 格式化名錄列表(
+    候選列表: &[名錄候選項], 詳情模式: bool, 按分類分組: bool
+) -> String {
     if 候選列表.is_empty() {
         return "當前名錄中未找到匹配的配方\n".to_string();
     }
@@ -490,7 +505,9 @@ pub fn 格式化名錄列表(候選列表: &[名錄候選項], 詳情模式: boo
 }
 
 /// 解析非 TTY 文本交互輸入的編號, 區間 (`1-3`) 或配方標識 (空格/逗號分隔)
-pub fn 解析編號選擇(輸入: &str, 候選列表: &[名錄候選項]) -> anyhow::Result<Vec<usize>> {
+pub fn 解析編號選擇(
+    輸入: &str, 候選列表: &[名錄候選項]
+) -> anyhow::Result<Vec<usize>> {
     let mut 結果 = Vec::new();
     let mut 已收錄 = HashSet::new();
     let 總數 = 候選列表.len();
@@ -523,16 +540,21 @@ pub fn 解析編號選擇(輸入: &str, 候選列表: &[名錄候選項]) -> any
             continue;
         }
 
-        if let Some(位置) = 候選列表.iter().position(|項| {
-            項.標識.eq_ignore_ascii_case(詞) || 項.調用引用.eq_ignore_ascii_case(詞)
-        }) {
+        if let Some(位置) = 候選列表
+            .iter()
+            .position(|項| 項.標識.eq_ignore_ascii_case(詞) || 項.調用引用.eq_ignore_ascii_case(詞))
+        {
             if 已收錄.insert(位置) {
                 結果.push(位置);
             }
             continue;
         }
 
-        bail!("無法識別的選擇項 [{}] (請輸入編號 1-{} 或配方名稱)", 詞, 總數);
+        bail!(
+            "無法識別的選擇項 [{}] (請輸入編號 1-{} 或配方名稱)",
+            詞,
+            總數
+        );
     }
 
     Ok(結果)
@@ -652,11 +674,7 @@ fn 終端多選菜單(
         渲染行.push(truncate_str(&提示行, 最大寬度, "...").into_owned());
 
         if 可見索引.is_empty() {
-            渲染行.push(
-                style("  (沒有符合篩選條件的配方)")
-                    .dim()
-                    .to_string(),
-            );
+            渲染行.push(style("  (沒有符合篩選條件的配方)").dim().to_string());
         } else {
             for (相對位, &原位) in 可見索引[捲動偏移..頁尾].iter().enumerate() {
                 let 實際可見位 = 捲動偏移 + 相對位;
@@ -762,7 +780,11 @@ fn 終端多選菜單(
                     捲動偏移 = 0;
                 }
                 Key::ArrowUp if !可見索引.is_empty() => {
-                    光標 = if 光標 == 0 { 可見索引.len() - 1 } else { 光標 - 1 };
+                    光標 = if 光標 == 0 {
+                        可見索引.len() - 1
+                    } else {
+                        光標 - 1
+                    };
                 }
                 Key::ArrowDown if !可見索引.is_empty() => {
                     光標 = (光標 + 1) % 可見索引.len();
@@ -779,7 +801,11 @@ fn 終端多選菜單(
 
         match 按鍵 {
             Key::ArrowUp | Key::Char('k') if !可見索引.is_empty() => {
-                光標 = if 光標 == 0 { 可見索引.len() - 1 } else { 光標 - 1 };
+                光標 = if 光標 == 0 {
+                    可見索引.len() - 1
+                } else {
+                    光標 - 1
+                };
             }
             Key::ArrowDown | Key::Char('j') if !可見索引.is_empty() => {
                 光標 = (光標 + 1) % 可見索引.len();
@@ -917,7 +943,11 @@ fn 終端單選枚舉(
 
         match 按鍵 {
             Key::ArrowUp | Key::Char('k') => {
-                光標 = if 光標 == 0 { 可選值.len() - 1 } else { 光標 - 1 };
+                光標 = if 光標 == 0 {
+                    可選值.len() - 1
+                } else {
+                    光標 - 1
+                };
             }
             Key::ArrowDown | Key::Char('j') => {
                 光標 = (光標 + 1) % 可選值.len();
@@ -958,7 +988,9 @@ fn 終端收集參數(
     };
     term.write_line(&format!(
         "{}",
-        style(format!("配置配方 [{}] 的參數:", 標題名)).cyan().bold()
+        style(format!("配置配方 [{}] 的參數:", 標題名))
+            .cyan()
+            .bold()
     ))?;
 
     let mut 參數表 = BTreeMap::new();
@@ -983,7 +1015,8 @@ fn 終端收集參數(
 
         if !定義.values.is_empty() {
             let 標題 = format!("  {紐}{描述片段}");
-            let Some(選定值) = 終端單選枚舉(term, &標題, &定義.values, 定義.default.as_deref())?
+            let Some(選定值) =
+                終端單選枚舉(term, &標題, &定義.values, 定義.default.as_deref())?
             else {
                 return Ok(None);
             };
@@ -1020,7 +1053,11 @@ fn 終端收集參數(
                     參數表.insert(紐.clone(), 默認.clone());
                     break;
                 } else if 定義.required {
-                    term.write_line(&style(format!("  參數 [{紐}] 爲必填項, 請輸入有效值")).red().to_string())?;
+                    term.write_line(
+                        &style(format!("  參數 [{紐}] 爲必填項, 請輸入有效值"))
+                            .red()
+                            .to_string(),
+                    )?;
                     continue;
                 } else {
                     break;
@@ -1034,7 +1071,9 @@ fn 終端收集參數(
     Ok(Some(參數表))
 }
 
-fn 構建處方步驟(候選: &名錄候選項, 參數表: BTreeMap<String, String>) -> 處方步驟 {
+fn 構建處方步驟(
+    候選: &名錄候選項, 參數表: BTreeMap<String, String>
+) -> 處方步驟 {
     if 參數表.is_empty() {
         處方步驟::簡寫配方(候選.調用引用.clone())
     } else {
@@ -1070,9 +1109,7 @@ pub fn 文本選擇配方<R: BufRead, W: Write>(
         .unwrap_or(10)
         .clamp(10, 22);
 
-    let 按分類分組 = 候選列表
-        .windows(2)
-        .all(|w| w[0].分類 <= w[1].分類);
+    let 按分類分組 = 候選列表.windows(2).all(|w| w[0].分類 <= w[1].分類);
 
     writeln!(輸出, "請選擇要{動作說明}的配方:")?;
     let mut 上一分類: Option<配方分類> = None;
@@ -1171,7 +1208,11 @@ pub fn 文本選擇配方<R: BufRead, W: Write>(
                             break;
                         }
                         if 定義.required {
-                            return Err(anyhow!("交互輸入提前結束, 配方 [{}] 缺少必填參數: {}", 候選.調用引用, 紐));
+                            return Err(anyhow!(
+                                "交互輸入提前結束, 配方 [{}] 缺少必填參數: {}",
+                                候選.調用引用,
+                                紐
+                            ));
                         }
                         break;
                     }
@@ -1411,7 +1452,10 @@ alpha = { default = "ok" }
     #[test]
     fn 測試名錄列表格式化_簡明與詳情模式() {
         let 名錄 = 配方名錄::內置默認();
-        let 候選 = assert_ok!(整理名錄條目(&名錄, &[":octagram".into(), "luna-pinyin".into()]));
+        let 候選 = assert_ok!(整理名錄條目(
+            &名錄,
+            &[":octagram".into(), "luna-pinyin".into()]
+        ));
 
         let 簡明分組 = 格式化名錄列表(&候選, false, true);
         assert!(簡明分組.contains("[可定製配方]"));
@@ -1444,10 +1488,7 @@ alpha = { default = "ok" }
         assert_eq!(選中[0], 0);
         assert_eq!(選中[1], 1);
         assert_eq!(選中[2], 2);
-        let 朙月位 = 候選
-            .iter()
-            .position(|x| x.標識 == "luna-pinyin")
-            .unwrap();
+        let 朙月位 = 候選.iter().position(|x| x.標識 == "luna-pinyin").unwrap();
         assert!(選中.contains(&朙月位));
         assert_eq!(選中.iter().filter(|&&i| i == 0).count(), 1);
 
@@ -1461,7 +1502,10 @@ alpha = { default = "ok" }
     #[test]
     fn 測試非終端文本選擇配方_多選與參數校驗重試與預填跳過() {
         let 名錄 = 配方名錄::內置默認();
-        let 候選 = assert_ok!(整理名錄條目(&名錄, &["octagram".into(), "prelude".into()]));
+        let 候選 = assert_ok!(整理名錄條目(
+            &名錄,
+            &["octagram".into(), "prelude".into()]
+        ));
         // 按命令行順序: 1. :octagram, 2. prelude
         assert_eq!(候選[0].調用引用, ":octagram");
         assert_eq!(候選[1].調用引用, "prelude");
@@ -1474,7 +1518,12 @@ alpha = { default = "ok" }
         let mut reader = Cursor::new(模擬輸入.as_bytes());
         let mut 輸出緩衝 = Vec::new();
 
-        let 步驟 = assert_ok!(文本選擇配方(&mut reader, &mut 輸出緩衝, "安裝", &候選));
+        let 步驟 = assert_ok!(文本選擇配方(
+            &mut reader,
+            &mut 輸出緩衝,
+            "安裝",
+            &候選
+        ));
         assert_eq!(步驟.len(), 2);
         assert_eq!(步驟[0], 處方步驟::簡寫配方("prelude".into()));
         assert_eq!(
@@ -1528,7 +1577,12 @@ alpha = { default = "ok" }
         // 選中 "1 2": 第 1 項只需填 variant (直接回車用 hant), 第 2 項零提問直接完成
         let mut 預填輸入 = Cursor::new(b"1 2\n\n".as_slice());
         let mut 緩衝4 = Vec::new();
-        let 預填結果 = assert_ok!(文本選擇配方(&mut 預填輸入, &mut 緩衝4, "安裝", &預填候選));
+        let 預填結果 = assert_ok!(文本選擇配方(
+            &mut 預填輸入,
+            &mut 緩衝4,
+            "安裝",
+            &預填候選
+        ));
         assert_eq!(
             預填結果,
             vec![

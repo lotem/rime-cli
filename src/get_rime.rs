@@ -208,7 +208,7 @@ fn 下載並更新引擎庫(
     let mut 緩存 = [0u8; 16 * 1024]; // 16KB per read
     let mut 已下載字節數 = 0u64;
     let 開始的時間 = Instant::now(); // Start the timer for speed calculation
-    // 下載寫入文件, 並更新進度條
+                                     // 下載寫入文件, 並更新進度條
     while let Ok(待讀取字節數) = 網絡響應.read(&mut 緩存) {
         // 下載已完成
         if 待讀取字節數 == 0 {

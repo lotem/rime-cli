@@ -2,10 +2,10 @@ use std::path::PathBuf;
 use structopt::StructOpt;
 
 use rime::{
-    frontend, get_rime, 下載參數, 交互選擇配方, 加入輸入方案列表, 安裝源, 工作場地, 工作區配置,
-    展開家目錄, 展開處方計劃, 整理名錄條目, 按名錄執行配方計劃, 格式化名錄列表, 測試輸入法固件,
-    解析安裝參數, 製備輸入法固件, 計劃動作, 設置引擎構建與整備參數, 處方執行選項, 選擇輸入方案,
-    載入工作區名錄, 配置補丁, 部署輸入法固件, 默認工作區, 顯式場地標記,
+    frontend, get_rime, 下載參數, 交互選擇配方, 加入輸入方案列表, 安裝源, 展開家目錄, 展開處方計劃,
+    工作區配置, 工作場地, 按名錄執行配方計劃, 整理名錄條目, 格式化名錄列表, 測試輸入法固件,
+    處方執行選項, 製備輸入法固件, 解析安裝參數, 計劃動作, 設置引擎構建與整備參數, 載入工作區名錄,
+    選擇輸入方案, 部署輸入法固件, 配置補丁, 顯式場地標記, 默認工作區,
 };
 
 #[derive(Debug, StructOpt)]
@@ -100,13 +100,25 @@ impl From<&場地參數> for 工作場地 {
             .map(展開家目錄)
             .unwrap_or_else(默認工作區);
         let mut 場地 = 工作場地::從工作區(工作區);
-        if let Some(p) = 參數.下載場地.as_deref().filter(|p| !p.as_os_str().is_empty()) {
+        if let Some(p) = 參數
+            .下載場地
+            .as_deref()
+            .filter(|p| !p.as_os_str().is_empty())
+        {
             場地.下載場地 = 展開家目錄(p);
         }
-        if let Some(p) = 參數.源碼場地.as_deref().filter(|p| !p.as_os_str().is_empty()) {
+        if let Some(p) = 參數
+            .源碼場地
+            .as_deref()
+            .filter(|p| !p.as_os_str().is_empty())
+        {
             場地.源碼場地 = 展開家目錄(p);
         }
-        if let Some(p) = 參數.整備場地.as_deref().filter(|p| !p.as_os_str().is_empty()) {
+        if let Some(p) = 參數
+            .整備場地
+            .as_deref()
+            .filter(|p| !p.as_os_str().is_empty())
+        {
             場地.整備場地 = 展開家目錄(p);
         }
         場地.目標場地 = 參數
@@ -364,12 +376,8 @@ fn main() -> anyhow::Result<()> {
                 下載參數: 下載參數::from(&下載選項),
                 本地配方目錄: 當前目錄.clone(),
             };
-            let 名錄 = 載入工作區名錄(
-                &工作區配置,
-                Some(&場地.工作區),
-                &場地.下載場地,
-                &選項,
-            )?;
+            let 名錄 =
+                載入工作區名錄(&工作區配置, Some(&場地.工作區), &場地.下載場地, &選項)?;
             let 步驟列表 = match 預解析步驟 {
                 Some(步驟) => 步驟,
                 None => {
@@ -381,7 +389,8 @@ fn main() -> anyhow::Result<()> {
                     已選步驟
                 }
             };
-            let 計劃 = 展開處方計劃(&步驟列表, &名錄, 當前目錄.as_deref(), &場地.下載場地, &選項)?;
+            let 計劃 =
+                展開處方計劃(&步驟列表, &名錄, 當前目錄.as_deref(), &場地.下載場地, &選項)?;
             let 已下載數 = 計劃
                 .iter()
                 .filter(|a| {
@@ -427,12 +436,8 @@ fn main() -> anyhow::Result<()> {
                 下載參數: 下載參數::from(&下載選項),
                 本地配方目錄: 當前目錄,
             };
-            let 名錄 = 載入工作區名錄(
-                &工作區配置,
-                Some(&場地.工作區),
-                &場地.下載場地,
-                &選項,
-            )?;
+            let 名錄 =
+                載入工作區名錄(&工作區配置, Some(&場地.工作區), &場地.下載場地, &選項)?;
             let 步驟列表 = match 預解析步驟 {
                 Some(步驟) => 步驟,
                 None => {
@@ -504,12 +509,8 @@ fn main() -> anyhow::Result<()> {
                 本地配方目錄: 當前目錄,
                 ..Default::default()
             };
-            let 名錄 = 載入工作區名錄(
-                &工作區配置,
-                Some(&場地.工作區),
-                &場地.下載場地,
-                &選項,
-            )?;
+            let 名錄 =
+                載入工作區名錄(&工作區配置, Some(&場地.工作區), &場地.下載場地, &選項)?;
             let 候選 = 整理名錄條目(&名錄, &keywords)?;
             let 按分類分組 = keywords.iter().all(|s| s.trim().is_empty());
             print!("{}", 格式化名錄列表(&候選, 詳情, 按分類分組));
