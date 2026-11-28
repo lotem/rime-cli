@@ -1,14 +1,39 @@
+//! # rime-plum -- 新一代 Rime \[東風破\] 配方管理與離線構建部署庫
+//!
+//! 本庫遵循 R²ime 中文編程範式, 供命令行工具 (`rime-cli`) 與圖形化 Rime 配置程序共用.
+//!
+//! ## 核心模塊
+//!
+//! - [`manifest`]: 配方文件 (`recipe.toml`), 配方名錄 (`catalog.toml`), 本機工作區配置 (`config.toml`) 與命令行參數解析.
+//! - [`catalog`]: 名錄分組視圖, 關鍵字過濾與元配方成員展開 (保留 TOML 原序).
+//! - [`prescription`]: 依賴圖展開, 詞法作用域名錄, 循環檢測, 白跑預覽與進程內執行.
+//! - [`download`] / [`package`] / [`recipe`]: 配方名片解析, 防呆式 Git 倉庫同步與可插拔進度回調.
+//! - [`install`] / [`deploy`] / [`frontend`]: 四場地文件分流安裝 (`pkg` -> `src` + `stage` -> `target`) 與跨平台前端探測.
+//! - `rime_levers` (`librime` 特性, 默認開啓): 調用 C++ `librime` 生成補丁, 離線編譯二進制詞典與會話驗證;
+//!   關閉默認特性 (`default-features = false`) 時可零 C++ 依賴編譯其餘純 Rust 模塊.
+
 use std::path::{Path, PathBuf};
 
+/// 名錄分組視圖與過濾排序
 pub mod catalog;
+/// 整備區產物同步部署
 pub mod deploy;
+/// Git 配方倉庫安全下載與進度回調
 pub mod download;
+/// 跨平台本地 Rime 前端自動探測
 pub mod frontend;
+/// 源碼與運行時資產分流安裝
 pub mod install;
+/// 配方說明, 配方名錄與工作區配置解析
 pub mod manifest;
+/// 配方包倉庫分組與路徑映射
 pub mod package;
+/// 依賴圖展開, 詞法作用域與處方執行
 pub mod prescription;
+/// 配方名片 (`方家/名字[@版本]`) 解析
 pub mod recipe;
+/// `librime` 引擎補丁, 編譯與測試綁定 (受 `librime` 特性控制)
+#[cfg(feature = "librime")]
 pub mod rime_levers;
 
 pub use catalog::{名錄候選項, 整理名錄條目, 配方分類};
@@ -28,6 +53,7 @@ pub use prescription::{
     載入工作區名錄,
 };
 pub use recipe::配方名片;
+#[cfg(feature = "librime")]
 pub use rime_levers::{
     加入輸入方案列表, 測試輸入法固件, 製備輸入法固件, 設置引擎構建與整備參數, 選擇輸入方案,
     配置補丁,

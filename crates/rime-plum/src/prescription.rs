@@ -12,6 +12,7 @@ use crate::manifest::{
 };
 use crate::package::配方包;
 use crate::recipe::配方名片;
+#[cfg(feature = "librime")]
 use crate::rime_levers::{
     加入輸入方案列表, 設置引擎構建與整備參數, 選擇輸入方案, 配置補丁
 };
@@ -272,17 +273,41 @@ pub fn 按名錄執行配方計劃(
                 結果.已安裝配方數 += 1;
             }
             計劃動作::加入方案(衆方案) => {
-                設置引擎構建與整備參數(&場地.源碼場地, &場地.整備場地)?;
-                加入輸入方案列表(衆方案)?;
+                #[cfg(feature = "librime")]
+                {
+                    設置引擎構建與整備參數(&場地.源碼場地, &場地.整備場地)?;
+                    加入輸入方案列表(衆方案)?;
+                }
+                #[cfg(not(feature = "librime"))]
+                {
+                    let _ = 衆方案;
+                    bail!("當前構建未啓用 librime 特性, 無法執行加入方案步驟");
+                }
             }
             計劃動作::配置補丁(補丁) => {
-                設置引擎構建與整備參數(&場地.源碼場地, &場地.整備場地)?;
-                配置補丁(&補丁.config, &補丁.key, &補丁.value)?;
-                結果.已執行補丁數 += 1;
+                #[cfg(feature = "librime")]
+                {
+                    設置引擎構建與整備參數(&場地.源碼場地, &場地.整備場地)?;
+                    配置補丁(&補丁.config, &補丁.key, &補丁.value)?;
+                    結果.已執行補丁數 += 1;
+                }
+                #[cfg(not(feature = "librime"))]
+                {
+                    let _ = 補丁;
+                    bail!("當前構建未啓用 librime 特性, 無法執行配置補丁步驟");
+                }
             }
             計劃動作::選擇方案(方案) => {
-                設置引擎構建與整備參數(&場地.源碼場地, &場地.整備場地)?;
-                選擇輸入方案(方案)?;
+                #[cfg(feature = "librime")]
+                {
+                    設置引擎構建與整備參數(&場地.源碼場地, &場地.整備場地)?;
+                    選擇輸入方案(方案)?;
+                }
+                #[cfg(not(feature = "librime"))]
+                {
+                    let _ = 方案;
+                    bail!("當前構建未啓用 librime 特性, 無法執行選擇方案步驟");
+                }
             }
         }
     }
@@ -1706,14 +1731,22 @@ patch = { config = "default", key = "menu/page_size", value = "7" }
             本地配方目錄: Some(處方目錄.clone()),
             ..Default::default()
         };
-        let 結果 = assert_ok!(執行配方計劃(
+        let 執行結果 = 執行配方計劃(
             &簡寫步驟(&["my.recipe.toml"]),
             &工作區配置::default(),
             &場地,
-            &選項
-        ));
-        assert_eq!(結果.已安裝配方數, 1);
-        assert_eq!(結果.已執行補丁數, 1);
+            &選項,
+        );
+        #[cfg(feature = "librime")]
+        {
+            let 結果 = assert_ok!(執行結果);
+            assert_eq!(結果.已安裝配方數, 1);
+            assert_eq!(結果.已執行補丁數, 1);
+        }
+        #[cfg(not(feature = "librime"))]
+        {
+            assert_err!(執行結果);
+        }
         assert!(場地.源碼場地.join("default.yaml").exists());
         assert!(!場地.源碼場地.join("stray.yaml").exists());
     }
