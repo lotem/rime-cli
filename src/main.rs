@@ -2,6 +2,7 @@ mod get_rime;
 mod ui;
 
 use std::path::PathBuf;
+use std::sync::Arc;
 use structopt::StructOpt;
 
 use rime_plum::{
@@ -10,7 +11,7 @@ use rime_plum::{
     計劃動作, 設置引擎構建與整備參數, 載入工作區名錄, 選擇輸入方案, 部署輸入法固件, 配置補丁,
     顯式場地標記, 默認工作區,
 };
-use ui::{交互選擇配方, 格式化名錄列表};
+use ui::{交互選擇配方, 格式化名錄列表, 終端下載進度條};
 
 #[derive(Debug, StructOpt)]
 struct 場地參數 {
@@ -148,13 +149,18 @@ struct 下載選項 {
     token: Option<String>,
 }
 
-impl From<&下載選項> for 下載參數 {
-    fn from(選項: &下載選項) -> Self {
-        Self {
-            host: 選項.host.clone(),
-            proxy: 選項.proxy.clone(),
-            token: 選項.token.clone(),
+impl 下載選項 {
+    fn 轉爲下載參數(&self, 靜默: bool) -> 下載參數 {
+        let mut 參數 = 下載參數 {
+            host: self.host.clone(),
+            proxy: self.proxy.clone(),
+            token: self.token.clone(),
+            進度回調: None,
+        };
+        if !靜默 {
+            參數 = 參數.附帶進度回調(Arc::new(終端下載進度條::new()));
         }
+        參數
     }
 }
 
@@ -377,7 +383,7 @@ fn main() -> anyhow::Result<()> {
             let 選項 = 處方執行選項 {
                 不下載: false,
                 白跑: false,
-                下載參數: 下載參數::from(&下載選項),
+                下載參數: 下載選項.轉爲下載參數(參數.靜默),
                 本地配方目錄: 當前目錄.clone(),
             };
             let 名錄 =
@@ -415,7 +421,7 @@ fn main() -> anyhow::Result<()> {
             輸出環境信息(&場地, &vars)?;
         }
         子命令::Get { tag, 下載選項 } => {
-            let 下載參數 = 下載參數::from(&下載選項);
+            let 下載參數 = 下載選項.轉爲下載參數(參數.靜默);
             let 目標版本 = tag.unwrap_or_default();
             get_rime::更新引擎庫(&目標版本, &下載參數)?;
         }
@@ -437,7 +443,7 @@ fn main() -> anyhow::Result<()> {
             let 選項 = 處方執行選項 {
                 不下載,
                 白跑,
-                下載參數: 下載參數::from(&下載選項),
+                下載參數: 下載選項.轉爲下載參數(參數.靜默),
                 本地配方目錄: 當前目錄,
             };
             let 名錄 =

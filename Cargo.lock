@@ -1537,7 +1537,6 @@ dependencies = [
  "git2",
  "git2-curl",
  "indexmap",
- "indicatif",
  "lazy_static",
  "librime-sys",
  "log",

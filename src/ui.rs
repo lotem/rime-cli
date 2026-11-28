@@ -1,12 +1,69 @@
 use anyhow::{anyhow, bail};
 use console::{measure_text_width, style, truncate_str, Key, Term};
+use indicatif::{ProgressBar, ProgressStyle};
 use std::collections::{BTreeMap, HashSet};
 use std::io::{self, BufRead, IsTerminal, Write};
+use std::sync::Mutex;
+use std::time::Duration;
 
 use rime_plum::manifest::名錄配方項;
 use rime_plum::{
-    名錄候選項, 整理名錄條目, 處方步驟, 配方依賴, 配方分類, 配方名錄, 配方調用
+    下載進度, 下載進度回調, 下載階段, 名錄候選項, 整理名錄條目, 處方步驟, 配方依賴, 配方分類,
+    配方名錄, 配方調用,
 };
+
+/// 終端下載進度條 (實現 `rime_plum::下載進度回調`, 將 Git 傳輸進度繪製至終端)
+#[derive(Default)]
+pub struct 終端下載進度條 {
+    進度條: Mutex<Option<ProgressBar>>,
+}
+
+impl 終端下載進度條 {
+    pub fn new() -> Self {
+        Self::default()
+    }
+}
+
+impl 下載進度回調 for 終端下載進度條 {
+    fn 回報(&self, 進度: &下載進度) {
+        let Ok(mut 槽) = self.進度條.lock() else {
+            return;
+        };
+        match 進度.階段 {
+            下載階段::開始 => {
+                if let Some(舊條) = 槽.take() {
+                    舊條.finish_and_clear();
+                }
+                let pb = ProgressBar::no_length();
+                pb.set_style(
+                    ProgressStyle::default_bar()
+                        .template(
+                            "{spinner:.green} [{elapsed_precise}] [{bar:40}] [eta: {eta}]\n  {msg}",
+                        )
+                        .unwrap()
+                        .progress_chars("█>-"),
+                );
+                pb.set_message(進度.訊息.clone());
+                pb.enable_steady_tick(Duration::from_millis(100));
+                *槽 = Some(pb);
+            }
+            下載階段::傳輸中 | 下載階段::解算增量 | 下載階段::檢出文件 => {
+                if let Some(ref pb) = *槽 {
+                    if 進度.總數 > 0 {
+                        pb.set_length(進度.總數 as u64);
+                        pb.set_position(進度.當前 as u64);
+                    }
+                    pb.set_message(進度.訊息.clone());
+                }
+            }
+            下載階段::完成 => {
+                if let Some(pb) = 槽.take() {
+                    pb.finish_and_clear();
+                }
+            }
+        }
+    }
+}
 
 fn 右補空格(文本: &str, 目標寬度: usize) -> String {
     let 寬度 = measure_text_width(文本);

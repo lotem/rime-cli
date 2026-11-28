@@ -13,7 +13,9 @@ pub mod rime_levers;
 
 pub use catalog::{名錄候選項, 整理名錄條目, 配方分類};
 pub use deploy::部署輸入法固件;
-pub use download::{下載參數, 下載配方包, 檢出倉庫分支};
+pub use download::{
+    下載參數, 下載進度, 下載進度回調, 下載配方包, 下載階段, 檢出倉庫分支
+};
 pub use frontend::{前端信息, 前端選擇, 前端類型, 探測全部前端, 解析前端};
 pub use install::{安裝統計, 安裝配方, 從目錄安裝配方, 按規則安裝配方};
 pub use manifest::{

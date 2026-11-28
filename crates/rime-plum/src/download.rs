@@ -2,9 +2,46 @@ use crate::package::配方包;
 use crate::recipe::配方名片;
 
 use anyhow::anyhow;
+use std::fmt;
 use std::path::Path;
+use std::sync::Arc;
 
-#[derive(Debug, Default, Clone, PartialEq, Eq)]
+/// 倉庫下載同步的階段
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum 下載階段 {
+    開始,
+    傳輸中,
+    解算增量,
+    檢出文件,
+    完成,
+}
+
+/// 單次下載進度回報數據 (供終端進度條或圖形前端進度控件消費)
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct 下載進度 {
+    pub 階段: 下載階段,
+    pub 標籤: String,
+    pub 當前: usize,
+    pub 總數: usize,
+    pub 已收字節: usize,
+    pub 訊息: String,
+}
+
+/// 可插拔的下載進度回調接口 (由 `rime-cli` 掛載終端進度條, 或由圖形前端對接原生控件)
+pub trait 下載進度回調: Send + Sync {
+    fn 回報(&self, 進度: &下載進度);
+}
+
+impl<F> 下載進度回調 for F
+where
+    F: Fn(&下載進度) + Send + Sync,
+{
+    fn 回報(&self, 進度: &下載進度) {
+        self(進度);
+    }
+}
+
+#[derive(Default, Clone)]
 pub struct 下載參數 {
     /// 倉庫域名
     pub host: Option<String>,
@@ -12,7 +49,28 @@ pub struct 下載參數 {
     pub proxy: Option<String>,
     /// token 令牌
     pub token: Option<String>,
+    /// 可選的下載進度回調 (留空時靜默不輸出終端進度條)
+    pub 進度回調: Option<Arc<dyn 下載進度回調>>,
 }
+
+impl fmt::Debug for 下載參數 {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("下載參數")
+            .field("host", &self.host)
+            .field("proxy", &self.proxy)
+            .field("token", &self.token.as_ref().map(|_| "***"))
+            .field("進度回調", &self.進度回調.is_some())
+            .finish()
+    }
+}
+
+impl PartialEq for 下載參數 {
+    fn eq(&self, other: &Self) -> bool {
+        self.host == other.host && self.proxy == other.proxy && self.token == other.token
+    }
+}
+
+impl Eq for 下載參數 {}
 
 impl 下載參數 {
     pub fn 代理地址(&self) -> Option<&str> {
@@ -24,6 +82,10 @@ impl 下載參數 {
     pub fn 令牌(&self) -> Option<&str> {
         self.token.as_deref()
     }
+    pub fn 附帶進度回調(mut self, 回調: Arc<dyn 下載進度回調>) -> Self {
+        self.進度回調 = Some(回調);
+        self
+    }
 }
 
 pub fn 下載配方包(
@@ -32,21 +94,22 @@ pub fn 下載配方包(
     參數: &下載參數,
 ) -> anyhow::Result<()> {
     let 代理 = 參數.代理地址();
+    let 回調 = 參數.進度回調.as_ref();
     for (包名, 一組配方包) in 配方包::按倉庫分組(衆配方, 參數.倉庫域名()) {
         let 首包 = 一組配方包.first().ok_or(anyhow!("至少應有一個配方包"))?;
         log::debug!("下載配方包: {}, 位於 {}", 包名, 首包.倉庫地址());
         let 本地倉庫 = 首包.本地路徑(下載場地);
         if 本地倉庫.exists() {
-            同步既存倉庫(&本地倉庫, 代理)?;
+            git::fetch(&本地倉庫, "origin", 代理, 回調)?;
         } else {
-            搬運倉庫(首包, &本地倉庫, 代理)?;
+            git::clone(&首包.倉庫地址(), &本地倉庫, 代理, 回調)?;
         }
         // 驗證組內每個配方所請求的分支 (或默認分支) 均已拉取並可檢出
         for 包 in &一組配方包 {
             檢出倉庫分支(&本地倉庫, 包.倉庫分支())?;
         }
         // 注意: 約定分支之間無子模塊差異. 切換分支不會自動更新子模塊.
-        更新子模塊(&本地倉庫, 代理)?;
+        git::update_submodules(&本地倉庫, 代理, 回調)?;
     }
     Ok(())
 }
@@ -66,36 +129,38 @@ pub fn 檢出倉庫分支(本地路徑: &Path, 目標分支: Option<&str>) -> an
     Ok(())
 }
 
+#[cfg(test)]
 fn 搬運倉庫(包: &配方包, 本地路徑: &Path, 代理: Option<&str>) -> anyhow::Result<()> {
     let 網址 = &包.倉庫地址();
-    git::clone(網址, 本地路徑, 代理)?;
+    git::clone(網址, 本地路徑, 代理, None)?;
     Ok(())
 }
 
+#[cfg(test)]
 fn 同步既存倉庫(本地路徑: &Path, 代理: Option<&str>) -> anyhow::Result<()> {
     const 遠端代號: &str = "origin";
-    git::fetch(本地路徑, 遠端代號, 代理)?;
+    git::fetch(本地路徑, 遠端代號, 代理, None)?;
     Ok(())
 }
 
+#[cfg(test)]
 fn 更新子模塊(倉庫路徑: &Path, 代理: Option<&str>) -> anyhow::Result<()> {
-    git::update_submodules(倉庫路徑, 代理)?;
+    git::update_submodules(倉庫路徑, 代理, None)?;
     Ok(())
 }
 
 mod git {
+    use super::{下載進度, 下載進度回調, 下載階段};
     use git2::build::{CheckoutBuilder, RepoBuilder};
     use git2::{
         AnnotatedCommit, AutotagOption, ErrorClass, ErrorCode, FetchOptions, Oid, Progress,
         ProxyOptions, Reference, Remote, RemoteCallbacks, Repository, ResetType, StatusOptions,
         SubmoduleUpdateOptions,
     };
-    use indicatif::{ProgressBar, ProgressStyle};
     use std::cell::RefCell;
     use std::path::{Path, PathBuf};
     use std::rc::Rc;
-    use std::sync::Once;
-    use std::time::Duration;
+    use std::sync::{Arc, Once};
 
     /// 以 libcurl 註冊 HTTP/HTTPS 傳輸後端 (支持 Happy Eyeballs 雙棧快速回退),
     /// 避免 libgit2 內置 socket 在 IPv6 不可達時長時間阻塞等待系統 TCP 超時.
@@ -124,15 +189,31 @@ mod git {
         Ok(())
     }
 
-    fn update_progress_bar(state: &mut State) {
-        if let Some(progress) = &state.progress {
-            state.pb.set_length(progress.total_objects() as u64);
-            state.pb.set_position(progress.received_objects() as u64);
-        } else {
-            state.pb.set_length(state.total as u64);
-            state.pb.set_position(state.current as u64);
+    struct 進度完成守衛 {
+        標籤: String,
+        回調: Option<Arc<dyn 下載進度回調>>,
+    }
+
+    impl Drop for 進度完成守衛 {
+        fn drop(&mut self) {
+            if let Some(ref cb) = self.回調 {
+                cb.回報(&下載進度 {
+                    階段: 下載階段::完成,
+                    標籤: self.標籤.clone(),
+                    當前: 0,
+                    總數: 0,
+                    已收字節: 0,
+                    訊息: String::new(),
+                });
+            }
         }
-        let message = if let Some(stats) = &state.progress {
+    }
+
+    fn emit_progress(state: &State) {
+        let Some(ref cb) = state.cb else {
+            return;
+        };
+        let (階段, 當前, 總數, 已收字節, 訊息) = if let Some(stats) = &state.progress {
             let network_pct = (100 * stats.received_objects())
                 .checked_div(stats.total_objects())
                 .unwrap_or(0);
@@ -141,80 +222,120 @@ mod git {
                 .unwrap_or(0);
             let co_pct = (100 * state.current).checked_div(state.total).unwrap_or(0);
             let kbytes = stats.received_bytes() / 1024;
-            if stats.received_objects() == stats.total_objects() {
-                format!(
-                    "Resolving deltas {}/{}",
+            if stats.received_objects() == stats.total_objects() && stats.total_deltas() > 0 {
+                (
+                    下載階段::解算增量,
                     stats.indexed_deltas(),
-                    stats.total_deltas()
+                    stats.total_deltas(),
+                    stats.received_bytes(),
+                    format!(
+                        "Resolving deltas {}/{}",
+                        stats.indexed_deltas(),
+                        stats.total_deltas()
+                    ),
                 )
             } else {
-                format!(
-                    "net {}% ({} kb, {}/{}) / idx {}% ({}/{}) / chk {}% ({}/{}) {}",
-                    network_pct,
-                    kbytes,
+                (
+                    下載階段::傳輸中,
                     stats.received_objects(),
                     stats.total_objects(),
-                    index_pct,
-                    stats.indexed_objects(),
-                    stats.total_objects(),
-                    co_pct,
-                    state.current,
-                    state.total,
-                    state
-                        .path
-                        .as_ref()
-                        .map(|s| s.to_string_lossy().into_owned())
-                        .unwrap_or_default()
+                    stats.received_bytes(),
+                    format!(
+                        "net {}% ({} kb, {}/{}) / idx {}% ({}/{}) / chk {}% ({}/{}) {}",
+                        network_pct,
+                        kbytes,
+                        stats.received_objects(),
+                        stats.total_objects(),
+                        index_pct,
+                        stats.indexed_objects(),
+                        stats.total_objects(),
+                        co_pct,
+                        state.current,
+                        state.total,
+                        state
+                            .path
+                            .as_ref()
+                            .map(|s| s.to_string_lossy().into_owned())
+                            .unwrap_or_default()
+                    ),
                 )
             }
         } else {
-            String::new()
+            (
+                下載階段::檢出文件,
+                state.current,
+                state.total,
+                0,
+                state
+                    .path
+                    .as_ref()
+                    .map(|s| s.to_string_lossy().into_owned())
+                    .unwrap_or_default(),
+            )
         };
-        state.pb.set_message(message);
+        cb.回報(&下載進度 {
+            階段,
+            標籤: state.label.clone(),
+            當前,
+            總數,
+            已收字節,
+            訊息,
+        });
     }
 
     struct State {
+        label: String,
         progress: Option<Progress<'static>>,
         total: usize,
         current: usize,
         path: Option<PathBuf>,
-        pb: ProgressBar,
+        cb: Option<Arc<dyn 下載進度回調>>,
     }
 
-    fn create_pbar_and_opts(
+    fn create_progress_and_opts(
         label: &str,
         proxy: Option<&str>,
-    ) -> (ProgressBar, FetchOptions<'static>, CheckoutBuilder<'static>) {
-        let pb = ProgressBar::no_length();
-        pb.set_style(
-            ProgressStyle::default_bar()
-                .template("{spinner:.green} [{elapsed_precise}] [{bar:40}] [eta: {eta}]\n  {msg}")
-                .unwrap()
-                .progress_chars("█>-"),
-        );
-        pb.set_message(label.to_string());
-        pb.enable_steady_tick(Duration::from_millis(100));
+        cb: Option<&Arc<dyn 下載進度回調>>,
+    ) -> (
+        進度完成守衛,
+        FetchOptions<'static>,
+        CheckoutBuilder<'static>,
+    ) {
+        if let Some(回調) = cb {
+            回調.回報(&下載進度 {
+                階段: 下載階段::開始,
+                標籤: label.to_string(),
+                當前: 0,
+                總數: 0,
+                已收字節: 0,
+                訊息: label.to_string(),
+            });
+        }
+        let guard = 進度完成守衛 {
+            標籤: label.to_string(),
+            回調: cb.cloned(),
+        };
 
-        let pb_clone = pb.clone();
         let state = Rc::new(RefCell::new(State {
+            label: label.to_string(),
             progress: None,
             total: 0,
             current: 0,
             path: None,
-            pb,
+            cb: cb.cloned(),
         }));
 
         let transfer_state = Rc::clone(&state);
-        let mut cb = RemoteCallbacks::new();
-        cb.transfer_progress(move |stats| {
+        let mut rcb = RemoteCallbacks::new();
+        rcb.transfer_progress(move |stats| {
             let mut state = transfer_state.borrow_mut();
             state.progress = Some(stats.to_owned());
-            update_progress_bar(&mut state);
+            emit_progress(&state);
             true
         });
 
         let mut fo = FetchOptions::new();
-        fo.remote_callbacks(cb);
+        fo.remote_callbacks(rcb);
         if let Some(proxy_url) = proxy {
             let mut proxy_opts = ProxyOptions::new();
             proxy_opts.url(proxy_url);
@@ -227,22 +348,25 @@ mod git {
             state.path = path.map(|p| p.to_path_buf());
             state.current = cur;
             state.total = total;
-            update_progress_bar(&mut state);
+            emit_progress(&state);
         });
 
-        (pb_clone, fo, co)
+        (guard, fo, co)
     }
 
-    pub fn clone(url: &str, path: &Path, proxy: Option<&str>) -> Result<(), git2::Error> {
+    pub fn clone(
+        url: &str,
+        path: &Path,
+        proxy: Option<&str>,
+        cb: Option<&Arc<dyn 下載進度回調>>,
+    ) -> Result<(), git2::Error> {
         ensure_curl_transport(proxy)?;
-        let (pb, fo, co) = create_pbar_and_opts(&format!("正在克隆 {}", url), proxy);
+        let (_guard, fo, co) = create_progress_and_opts(&format!("正在克隆 {}", url), proxy, cb);
         let mut builder = RepoBuilder::new();
         builder.fetch_options(fo).with_checkout(co);
         // 完整拉取所有遠端分支 (+refs/heads/*:refs/remotes/origin/*),
         // 並由 libgit2 自動根據遠端 HEAD 建立 refs/remotes/origin/HEAD 指向遠端默認分支
         builder.clone(url, path)?;
-        pb.finish_and_clear();
-
         Ok(())
     }
 
@@ -250,6 +374,7 @@ mod git {
         refs: &[&str],
         remote: &mut Remote,
         proxy: Option<&str>,
+        cb: Option<&Arc<dyn 下載進度回調>>,
     ) -> Result<(), git2::Error> {
         let remote_name = remote.name().unwrap_or("origin").to_string();
         let remote_url = remote.url().unwrap_or("").to_string();
@@ -259,12 +384,11 @@ mod git {
             format!("正在拉取 {}", remote_url)
         };
         log::debug!("正在拉取遠端 {} ({})", remote_name, remote_url);
-        let (pb, mut fo, _co) = create_pbar_and_opts(&label, proxy);
+        let (_guard, mut fo, _co) = create_progress_and_opts(&label, proxy, cb);
         // Always fetch all tags.
         // Perform a download and also update tips
         fo.download_tags(AutotagOption::All);
         remote.fetch(refs, Some(&mut fo), None)?;
-        pb.finish_and_clear();
 
         let stats = remote.stats();
         if stats.local_objects() > 0 {
@@ -457,13 +581,14 @@ mod git {
         repo_path: &Path,
         remote_name: &str,
         proxy: Option<&str>,
+        cb: Option<&Arc<dyn 下載進度回調>>,
     ) -> Result<(), git2::Error> {
         ensure_curl_transport(proxy)?;
         let repo = Repository::open(repo_path)?;
         let mut remote = repo.find_remote(remote_name)?;
         // 傳入空切片 &[] 以使用 origin 配置的默認 refspec (+refs/heads/*:refs/remotes/origin/*),
         // 一次拉取所有既有遠端分支的更新以及遠端後來新增的分支.
-        do_fetch(&[], &mut remote, proxy)?;
+        do_fetch(&[], &mut remote, proxy, cb)?;
         Ok(())
     }
 
@@ -604,19 +729,28 @@ mod git {
         Ok(())
     }
 
-    pub fn update_submodules(repo_path: &Path, proxy: Option<&str>) -> Result<(), git2::Error> {
+    pub fn update_submodules(
+        repo_path: &Path,
+        proxy: Option<&str>,
+        cb: Option<&Arc<dyn 下載進度回調>>,
+    ) -> Result<(), git2::Error> {
         ensure_curl_transport(proxy)?;
         let repo = Repository::open(repo_path)?;
-        recurse_submodules(&repo, proxy)
+        recurse_submodules(&repo, proxy, cb)
     }
 
     /// 遞歸轉進嵌套的子模塊 (`--recurse-submodules`)
-    fn recurse_submodules(repo: &Repository, proxy: Option<&str>) -> Result<(), git2::Error> {
+    fn recurse_submodules(
+        repo: &Repository,
+        proxy: Option<&str>,
+        cb: Option<&Arc<dyn 下載進度回調>>,
+    ) -> Result<(), git2::Error> {
         for mut sm in repo.submodules()? {
             let name = sm.name().unwrap_or("<unnamed>").to_string();
             log::info!("更新子模塊: {}", name);
 
-            let (pb, fo, co) = create_pbar_and_opts(&format!("正在更新子模塊 {}", name), proxy);
+            let (_guard, fo, co) =
+                create_progress_and_opts(&format!("正在更新子模塊 {}", name), proxy, cb);
             let mut opts = SubmoduleUpdateOptions::new();
             opts.fetch(fo).checkout(co);
 
@@ -627,10 +761,9 @@ mod git {
 
             // `init = true` 等價於 `git submodule update --init`
             sm.update(true, Some(&mut opts))?;
-            pb.finish_and_clear();
 
             if let Ok(sub_repo) = sm.open() {
-                recurse_submodules(&sub_repo, proxy)?;
+                recurse_submodules(&sub_repo, proxy, cb)?;
             }
         }
         Ok(())
@@ -710,7 +843,7 @@ mod tests {
 
         // 2. 單次 clone, 驗證同時拉取了所有分支並保留了遠端默認分支信息
         let 遠端網址 = 遠端路徑.to_str().unwrap();
-        assert_ok!(git::clone(遠端網址, &本地路徑, None));
+        assert_ok!(git::clone(遠端網址, &本地路徑, None, None));
         assert_ok!(檢出倉庫分支(&本地路徑, Some("hant")));
         assert!(本地路徑.join("hant.gram").exists());
 
@@ -829,7 +962,7 @@ mod tests {
         );
 
         let 遠端網址 = 遠端路徑.to_str().unwrap();
-        assert_ok!(git::clone(遠端網址, &本地路徑, None));
+        assert_ok!(git::clone(遠端網址, &本地路徑, None, None));
         assert_eq!(
             fs::read_to_string(本地路徑.join("default.yaml")).unwrap(),
             "v2\n"
@@ -889,7 +1022,7 @@ mod tests {
         let c1 = upstream.find_commit(c1_id).unwrap();
 
         let 遠端網址 = 遠端路徑.to_str().unwrap();
-        assert_ok!(git::clone(遠端網址, &本地路徑, None));
+        assert_ok!(git::clone(遠端網址, &本地路徑, None, None));
 
         // 遠端新增提交 v2 並加入 extra.yaml
         let c2_id = 提交文件(
@@ -976,7 +1109,7 @@ mod tests {
         let c1 = upstream.find_commit(c1_id).unwrap();
 
         let 遠端網址 = 遠端路徑.to_str().unwrap();
-        assert_ok!(git::clone(遠端網址, &本地路徑, None));
+        assert_ok!(git::clone(遠端網址, &本地路徑, None, None));
 
         // 用家在本地倉庫自行提交改動 local_commit
         let local_repo = git2::Repository::open(&本地路徑).unwrap();
@@ -1140,7 +1273,12 @@ mod tests {
         );
 
         // 2. 首次克隆並檢出, 執行遞歸子模塊更新, 驗證兩層子模塊均初始化並檢出到位
-        assert_ok!(git::clone(父倉路徑.to_str().unwrap(), &本地路徑, None));
+        assert_ok!(git::clone(
+            父倉路徑.to_str().unwrap(),
+            &本地路徑,
+            None,
+            None
+        ));
         assert_ok!(檢出倉庫分支(&本地路徑, None));
         assert_ok!(更新子模塊(&本地路徑, None));
 
@@ -1233,5 +1371,40 @@ mod tests {
             fs::read_to_string(本地路徑.join("sub_child/child.yaml")).unwrap(),
             "dirty-sub-edit\n"
         );
+    }
+
+    #[test]
+    fn 測試下載進度回調_收到開始與完成事件() {
+        use std::sync::Mutex;
+
+        let tmp_dir = tempfile::tempdir().unwrap();
+        let 遠端路徑 = tmp_dir.path().join("upstream");
+        let 本地路徑 = tmp_dir.path().join("local");
+
+        let upstream = git2::Repository::init(&遠端路徑).unwrap();
+        提交文件(
+            &upstream,
+            "refs/heads/main",
+            &[("test.yaml", "v1\n")],
+            "init",
+            &[],
+        );
+        upstream.set_head("refs/heads/main").unwrap();
+
+        let 事件列表 = Arc::new(Mutex::new(Vec::<下載階段>::new()));
+        let 記錄器 = Arc::clone(&事件列表);
+        let 回調: Arc<dyn 下載進度回調> = Arc::new(move |進度: &下載進度| {
+            記錄器.lock().unwrap().push(進度.階段);
+        });
+
+        assert_ok!(git::clone(
+            遠端路徑.to_str().unwrap(),
+            &本地路徑,
+            None,
+            Some(&回調)
+        ));
+        let 階段記錄 = 事件列表.lock().unwrap();
+        assert_eq!(階段記錄.first().copied(), Some(下載階段::開始));
+        assert_eq!(階段記錄.last().copied(), Some(下載階段::完成));
     }
 }
