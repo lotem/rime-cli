@@ -14,7 +14,7 @@ use crate::package::配方包;
 use crate::recipe::配方名片;
 #[cfg(feature = "librime")]
 use crate::rime_levers::{
-    加入輸入方案列表, 設置引擎構建與整備參數, 選擇輸入方案, 配置補丁
+    加入輸入方案列表, 在目標目錄選擇輸入方案, 設置引擎構建與整備參數, 配置補丁,
 };
 use crate::{展開家目錄, 工作場地};
 
@@ -300,8 +300,8 @@ pub fn 按名錄執行配方計劃(
             計劃動作::選擇方案(方案) => {
                 #[cfg(feature = "librime")]
                 {
-                    設置引擎構建與整備參數(&場地.源碼場地, &場地.整備場地)?;
-                    選擇輸入方案(方案)?;
+                    let (目標場地, _) = 場地.解析部署目標()?;
+                    在目標目錄選擇輸入方案(&目標場地, 方案)?;
                 }
                 #[cfg(not(feature = "librime"))]
                 {
@@ -1848,5 +1848,58 @@ variant = { default = "hans", values = ["hant", "hans"] }
         assert_eq!(實跑結果.已安裝配方數, 1);
         assert!(場地.源碼場地.join("cn_dicts/base.dict.yaml").exists());
         assert!(!場地.源碼場地.join("rime_ice.schema.yaml").exists());
+    }
+
+    #[test]
+    fn 測試處方選擇方案步驟_就地寫入目標場地且不污染源碼與整備區() {
+        let tmp = tempfile::tempdir().unwrap();
+        let mut 場地 = 工作場地::從工作區(tmp.path().join("ws"));
+        let 自定目標 = tmp.path().join("frontend_user");
+        fs::create_dir_all(&自定目標).unwrap();
+        fs::write(
+            自定目標.join("user.yaml"),
+            "var:\n  option:\n    simplification: true\n",
+        )
+        .unwrap();
+        場地.目標場地 = Some(自定目標.clone());
+
+        let 配方文件 = tmp.path().join("select.recipe.toml");
+        fs::write(
+            &配方文件,
+            r#"
+[recipe]
+steps = [
+  { select = "terra_pinyin" },
+]
+"#,
+        )
+        .unwrap();
+
+        let 選項 = 處方執行選項 {
+            不下載: true,
+            白跑: false,
+            ..Default::default()
+        };
+        let 執行結果 = 執行配方計劃(
+            &簡寫步驟(&[配方文件.to_str().unwrap()]),
+            &工作區配置::default(),
+            &場地,
+            &選項,
+        );
+
+        #[cfg(feature = "librime")]
+        {
+            assert_ok!(執行結果);
+            let 目標配置 = fs::read_to_string(自定目標.join("user.yaml")).unwrap();
+            assert!(目標配置.contains("previously_selected_schema: terra_pinyin"));
+            assert!(目標配置.contains("simplification: true"));
+            assert!(!場地.源碼場地.join("user.yaml").exists());
+            assert!(!場地.整備場地.join("user.yaml").exists());
+            assert!(!自定目標.join("build").exists());
+        }
+        #[cfg(not(feature = "librime"))]
+        {
+            assert_err!(執行結果);
+        }
     }
 }

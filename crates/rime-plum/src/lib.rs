@@ -55,8 +55,8 @@ pub use prescription::{
 pub use recipe::配方名片;
 #[cfg(feature = "librime")]
 pub use rime_levers::{
-    加入輸入方案列表, 測試輸入法固件, 製備輸入法固件, 設置引擎構建與整備參數, 選擇輸入方案,
-    配置補丁,
+    加入輸入方案列表, 在目標目錄選擇輸入方案, 測試輸入法固件, 製備輸入法固件,
+    設置引擎構建與整備參數, 選擇輸入方案, 配置補丁,
 };
 
 pub(crate) fn 用戶家目錄() -> Option<PathBuf> {

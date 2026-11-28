@@ -240,6 +240,31 @@ pub fn 選擇輸入方案(方案: &str) -> anyhow::Result<()> {
     Ok(())
 }
 
+/// 在部署目標目錄中就地讀寫 `user.yaml`, 更新 `var/previously_selected_schema`
+/// 同時保留既有的用戶運行時配置紐, 且不污染 `src/` 或 `stage/` 目錄
+pub fn 在目標目錄選擇輸入方案(目標目錄: &Path, 方案: &str) -> anyhow::Result<()> {
+    log::debug!(
+        "在目標目錄選擇輸入方案. 目標目錄: {}, 方案: {}",
+        目標目錄.display(),
+        方案
+    );
+    std::fs::create_dir_all(目標目錄)?;
+    let 目標目錄〇 = CString::new(目標目錄.to_str().ok_or(anyhow!("路徑編碼轉換錯誤"))?)?;
+    let 品名〇 = CString::new(env!("CARGO_PKG_NAME"))?;
+    let 版本〇 = CString::new(env!("CARGO_PKG_VERSION"))?;
+    let mut 啓動參數: RimeTraits = rime_struct_new!();
+    啓動參數.data_size = std::mem::size_of::<RimeTraits>() as std::ffi::c_int;
+    啓動參數.shared_data_dir = 目標目錄〇.as_ptr();
+    啓動參數.user_data_dir = 目標目錄〇.as_ptr();
+    啓動參數.prebuilt_data_dir = 目標目錄〇.as_ptr();
+    啓動參數.staging_dir = 目標目錄〇.as_ptr();
+    啓動參數.distribution_name = 品名〇.as_ptr();
+    啓動參數.distribution_code_name = 品名〇.as_ptr();
+    啓動參數.distribution_version = 版本〇.as_ptr();
+    rime_api_call!(setup, &mut 啓動參數);
+    選擇輸入方案(方案)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -489,5 +514,47 @@ schema:
 
         // 在 stage/ 場地驗證構建結果
         assert_ok!(測試輸入法固件(&整備場地, &["ohmyrime".to_owned()]));
+    }
+
+    #[test]
+    fn 測試在目標目錄就地選擇輸入方案_保留既有配置且不建立build子目錄() {
+        let _佔 = 佔用引擎機位.write().unwrap();
+        let 臨時目錄 = tempfile::tempdir().unwrap();
+        let 目標目錄 = 臨時目錄.path().join("target_user");
+        std::fs::create_dir_all(&目標目錄).unwrap();
+
+        let 用戶配置 = 目標目錄.join("user.yaml");
+        assert_ok!(write(
+            &用戶配置,
+            r#"var:
+  last_build_time: 1700000000
+  option:
+    ascii_mode: true
+  previously_selected_schema: old_schema
+"#,
+        ));
+
+        assert_ok!(在目標目錄選擇輸入方案(&目標目錄, "luna_pinyin"));
+
+        let 更新後 = assert_ok!(read_to_string(&用戶配置));
+        assert!(
+            更新後.contains("previously_selected_schema: luna_pinyin"),
+            "預期寫入新選中方案, 實際內容:\n{}",
+            更新後
+        );
+        assert!(
+            更新後.contains("last_build_time: 1700000000"),
+            "預期保留既有的 last_build_time, 實際內容:\n{}",
+            更新後
+        );
+        assert!(
+            更新後.contains("ascii_mode: true"),
+            "預期保留既有的 option/ascii_mode, 實際內容:\n{}",
+            更新後
+        );
+        assert!(
+            !目標目錄.join("build").exists(),
+            "不應在部署目標目錄產生多餘的 build 子目錄"
+        );
     }
 }
