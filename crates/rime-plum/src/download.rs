@@ -354,6 +354,17 @@ mod git {
         (guard, fo, co)
     }
 
+    /// 爲新克隆的配方包緩存倉庫寫入本地 `core.autocrlf = false`,
+    /// 保持上游原始換行符, 避免 Windows 全局 `core.autocrlf = true`
+    /// 改寫 YAML / 詞典 / OpenCC / Lua 資源並導致跨平台產物不一致或誤報髒工作區
+    fn 禁用倉庫自動換行轉換(repo: &Repository) {
+        if let Ok(cfg) = repo.config() {
+            if let Ok(mut local_cfg) = cfg.open_level(git2::ConfigLevel::Local) {
+                let _ = local_cfg.set_bool("core.autocrlf", false);
+            }
+        }
+    }
+
     pub fn clone(
         url: &str,
         path: &Path,
@@ -363,7 +374,13 @@ mod git {
         ensure_curl_transport(proxy)?;
         let (_guard, fo, co) = create_progress_and_opts(&format!("正在克隆 {}", url), proxy, cb);
         let mut builder = RepoBuilder::new();
-        builder.fetch_options(fo).with_checkout(co);
+        builder
+            .fetch_options(fo)
+            .with_checkout(co)
+            .remote_create(|repo, name, url| {
+                禁用倉庫自動換行轉換(repo);
+                repo.remote(name, url)
+            });
         // 完整拉取所有遠端分支 (+refs/heads/*:refs/remotes/origin/*),
         // 並由 libgit2 自動根據遠端 HEAD 建立 refs/remotes/origin/HEAD 指向遠端默認分支
         builder.clone(url, path)?;
@@ -759,8 +776,39 @@ mod git {
                 sm.sync()?;
             }
 
+            let 首次初始化 = sm.open().is_err();
             // `init = true` 等價於 `git submodule update --init`
             sm.update(true, Some(&mut opts))?;
+
+            if 首次初始化 {
+                let 原啓用自動換行 = sm
+                    .open()
+                    .ok()
+                    .and_then(|r| r.config().ok())
+                    .and_then(|c| c.get_bool("core.autocrlf").ok())
+                    .unwrap_or(false);
+                if let Ok(sub_repo) = sm.open() {
+                    禁用倉庫自動換行轉換(&sub_repo);
+                }
+                if 原啓用自動換行 {
+                    // 僅在先前受全局 core.autocrlf=true 影響時, 按原始換行符重新檢出子模塊文件
+                    // 先 clear() 丟棄舊 stat 緩存, 再 read_tree() 完整恢復全部文件與嵌套子模塊 gitlink
+                    if let Ok(fresh_repo) = sm.open() {
+                        if let Ok(head_tree) = fresh_repo.head().and_then(|h| h.peel_to_tree()) {
+                            if let Ok(mut idx) = fresh_repo.index() {
+                                if idx.clear().is_ok()
+                                    && idx.read_tree(&head_tree).is_ok()
+                                    && idx.write().is_ok()
+                                {
+                                    let mut force_co = CheckoutBuilder::new();
+                                    force_co.force();
+                                    let _ = fresh_repo.checkout_head(Some(&mut force_co));
+                                }
+                            }
+                        }
+                    }
+                }
+            }
 
             if let Ok(sub_repo) = sm.open() {
                 recurse_submodules(&sub_repo, proxy, cb)?;
@@ -841,9 +889,16 @@ mod tests {
         // 將遠端 HEAD 設回配置的默認分支 refs/heads/plum
         upstream.set_head("refs/heads/plum").unwrap();
 
-        // 2. 單次 clone, 驗證同時拉取了所有分支並保留了遠端默認分支信息
+        // 2. 單次 clone, 驗證同時拉取了所有分支並保留了遠端默認分支信息, 且本地已禁用 autocrlf
         let 遠端網址 = 遠端路徑.to_str().unwrap();
         assert_ok!(git::clone(遠端網址, &本地路徑, None, None));
+        let cloned_repo = git2::Repository::open(&本地路徑).unwrap();
+        assert!(!cloned_repo
+            .config()
+            .unwrap()
+            .get_bool("core.autocrlf")
+            .unwrap());
+        drop(cloned_repo);
         assert_ok!(檢出倉庫分支(&本地路徑, Some("hant")));
         assert!(本地路徑.join("hant.gram").exists());
 
