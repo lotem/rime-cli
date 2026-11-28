@@ -4,7 +4,9 @@ use lazy_static::lazy_static;
 use regex::Regex;
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
+use std::fmt;
 use std::fs;
+use std::io::Write;
 use std::path::{Path, PathBuf};
 
 use crate::{展開家目錄, 工作場地};
@@ -779,6 +781,182 @@ pub fn 展開佔位符(
     Ok(展開結果.into_owned())
 }
 
+/// `rime new` 生成的配方模板類型
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum 配方模板類型 {
+    /// 目錄中已探測到 `*.schema.yaml`, 生成輸入方案倉庫模板
+    方案倉庫,
+    /// 目錄中無現有方案文件, 生成個人配置處方模板
+    個人配置,
+}
+
+impl fmt::Display for 配方模板類型 {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::方案倉庫 => write!(f, "方案倉庫"),
+            Self::個人配置 => write!(f, "個人配置"),
+        }
+    }
+}
+
+/// `創建配方模板` 的執行結果
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct 新建配方結果 {
+    pub 文件路徑: PathBuf,
+    pub 模板類型: 配方模板類型,
+    pub 探測方案: Vec<String>,
+}
+
+fn toml字符串字面量(值: &str) -> String {
+    toml::Value::String(值.to_string()).to_string()
+}
+
+fn 探測目錄輸入方案(目錄: &Path) -> anyhow::Result<Vec<String>> {
+    if !目錄.is_dir() {
+        return Ok(Vec::new());
+    }
+    let mut 方案列表 = Vec::new();
+    for 條目 in fs::read_dir(目錄)? {
+        let 條目 = 條目?;
+        let 路徑 = 條目.path();
+        if !路徑.is_file() {
+            continue;
+        }
+        if let Some(檔名) = 路徑.file_name().and_then(|s| s.to_str()) {
+            if let Some(方案名) = 檔名.strip_suffix(".schema.yaml") {
+                if !方案名.is_empty() {
+                    方案列表.push(方案名.to_string());
+                }
+            }
+        }
+    }
+    方案列表.sort();
+    Ok(方案列表)
+}
+
+fn 生成方案倉庫模板(配方標識: &str, 探測方案: &[String]) -> String {
+    let 標識字面量 = toml字符串字面量(配方標識);
+    let 方案清單文本 = 探測方案.join(", ");
+    let 方案數組文本 = 探測方案
+        .iter()
+        .map(|s| toml字符串字面量(s))
+        .collect::<Vec<_>>()
+        .join(", ");
+    format!(
+        r#"# Rime 方案倉庫配方 (由 `rime new` 根據目錄內已有方案自動生成)
+# 探測到的輸入方案: {方案清單文本}
+# 使用方式: 在本目錄執行 `rime install --deploy`, 或發佈後供他人 `rime install <方家>/<倉庫名>`
+
+[recipe]
+id = {標識字面量}
+name = {標識字面量}
+# 聲明本方案依賴的其他配方 (支持名錄簡寫, 完整名片或帶參調用)
+# dependencies = ["prelude"]
+
+# 按需精確控制編譯期源碼與運行時資源的分流規則 (省略時按默認約定自動分流)
+# [install]
+# source = ["*.schema.yaml", "*.dict.yaml"]
+# assets = ["opencc/**", "lua/**", "rime.lua"]
+# exclude = ["tests/**"]
+
+# 供調用方傳入的參數 (如 `rime install <配方> schema=luna_pinyin`)
+# [params]
+# schema = {{ required = true, description = "目標輸入方案" }}
+
+# 可選後置步驟 (安裝文件之後依序執行)
+# steps = [
+#   {{ add = [{方案數組文本}] }},
+#   {{ patch = {{ config = "default", key = "menu/page_size", value = "9" }} }},
+# ]
+"#
+    )
+}
+
+fn 生成個人配置模板(配方標識: &str) -> String {
+    let 標識字面量 = toml字符串字面量(配方標識);
+    format!(
+        r#"# 自釀 Rime 配方 (由 `rime new` 生成)
+# 可分享/跨機複用; 本機前端與路徑偏好請另置於 ~/.rime/config.toml
+# 使用方式:
+#   rime install --dry-run     # 白跑預覽, 展開安裝計劃
+#   rime install --deploy      # 一鍵安裝, 構建, 測試並部署至目標目錄
+
+[recipe]
+id = {標識字面量}
+name = "我的 Rime 配置"
+dependencies = [
+  "prelude",
+  "luna-pinyin",
+  # 帶參數依賴示例 (八股文語言模型):
+  # {{ recipe = ":octagram", params = {{ schema = "luna_pinyin", variant = "hant" }} }},
+]
+
+steps = [
+  {{ add = ["luna_pinyin"] }},
+  {{ patch = {{ config = "default", key = "menu/page_size", value = "9" }} }},
+  # 可選: 在目標目錄 user.yaml 中選定初始輸入方案
+  # {{ select = "luna_pinyin" }},
+]
+"#
+    )
+}
+
+/// 在指定基準目錄 (或子目錄 `名稱`) 內生成起步 `recipe.toml`:
+/// - 若目標目錄已有 `*.schema.yaml`, 生成方案倉庫模板; 否則生成個人配置模板.
+/// - 若 `recipe.toml` 已存在則報錯中止, 絕不覆蓋既有文件.
+pub fn 創建配方模板(
+    基準目錄: &Path,
+    名稱: Option<&str>,
+) -> anyhow::Result<新建配方結果> {
+    let 清理名稱 = 名稱.map(str::trim).filter(|s| !s.is_empty());
+    let 目標目錄 = match 清理名稱 {
+        Some(子名) => 基準目錄.join(子名),
+        None => 基準目錄.to_path_buf(),
+    };
+    if 目標目錄.exists() && !目標目錄.is_dir() {
+        bail!("目標路徑已存在且不是目錄: {}", 目標目錄.display());
+    }
+
+    let 配方路徑 = 目標目錄.join("recipe.toml");
+    if 配方路徑.exists() {
+        bail!("配方文件已存在, 爲防覆蓋已中止: {}", 配方路徑.display());
+    }
+
+    let 探測方案 = 探測目錄輸入方案(&目標目錄)?;
+    let 配方標識 = 清理名稱
+        .and_then(|n| Path::new(n).file_name())
+        .and_then(|s| s.to_str())
+        .or_else(|| 目標目錄.file_name().and_then(|s| s.to_str()))
+        .filter(|s| !s.is_empty())
+        .unwrap_or("my-rime");
+
+    let (模板類型, 內容) = if 探測方案.is_empty() {
+        (配方模板類型::個人配置, 生成個人配置模板(配方標識))
+    } else {
+        (
+            配方模板類型::方案倉庫,
+            生成方案倉庫模板(配方標識, &探測方案),
+        )
+    };
+
+    fs::create_dir_all(&目標目錄)
+        .with_context(|| format!("無法創建配方目錄: {}", 目標目錄.display()))?;
+    let mut 文件 = fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(&配方路徑)
+        .with_context(|| format!("無法創建配方文件: {}", 配方路徑.display()))?;
+    文件
+        .write_all(內容.as_bytes())
+        .with_context(|| format!("寫入配方模板失敗: {}", 配方路徑.display()))?;
+
+    Ok(新建配方結果 {
+        文件路徑: 配方路徑,
+        模板類型,
+        探測方案,
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1283,5 +1461,55 @@ source = "lotem/rime-my-pkg"
         assert_eq!(結果2.下載場地, PathBuf::from("custom_pkg"));
         assert_eq!(結果2.源碼場地, PathBuf::from("/base/rime/src"));
         assert_eq!(結果2.整備場地, PathBuf::from("/base/rime/stage"));
+    }
+
+    #[test]
+    fn 測試創建配方模板_智能識別方案倉庫與個人配置並防止覆蓋() {
+        let tmp = tempfile::tempdir().unwrap();
+
+        // 1. 指定名稱新建子目錄: 無 *.schema.yaml -> 生成個人配置模板且可正確解析
+        let 個人結果 = assert_ok!(創建配方模板(tmp.path(), Some("my-config")));
+        assert_eq!(個人結果.模板類型, 配方模板類型::個人配置);
+        assert!(個人結果.探測方案.is_empty());
+        assert_eq!(個人結果.文件路徑, tmp.path().join("my-config/recipe.toml"));
+        let 個人說明 = assert_ok!(配方說明::從文件讀取(&個人結果.文件路徑));
+        assert_eq!(個人說明.recipe.id.as_deref(), Some("my-config"));
+        assert_eq!(
+            個人說明.recipe.dependencies,
+            vec![配方依賴::from("prelude"), 配方依賴::from("luna-pinyin")]
+        );
+        assert_eq!(個人說明.全部步驟().len(), 2);
+
+        // 2. 已存在 recipe.toml 時拒絕覆蓋並保留原內容
+        let 原內容 = fs::read_to_string(&個人結果.文件路徑).unwrap();
+        assert_err!(創建配方模板(tmp.path(), Some("my-config")));
+        assert_eq!(fs::read_to_string(&個人結果.文件路徑).unwrap(), 原內容);
+
+        // 3. 目錄中存在 *.schema.yaml 時 (無名稱參數即當前目錄) -> 生成方案倉庫模板
+        let 方案目錄 = tmp.path().join("rime-wubi");
+        fs::create_dir_all(&方案目錄).unwrap();
+        fs::write(
+            方案目錄.join("wubi86.schema.yaml"),
+            "schema:\n  schema_id: wubi86\n",
+        )
+        .unwrap();
+        fs::write(
+            方案目錄.join("wubi98.schema.yaml"),
+            "schema:\n  schema_id: wubi98\n",
+        )
+        .unwrap();
+
+        let 方案結果 = assert_ok!(創建配方模板(&方案目錄, None));
+        assert_eq!(方案結果.模板類型, 配方模板類型::方案倉庫);
+        assert_eq!(
+            方案結果.探測方案,
+            vec!["wubi86".to_string(), "wubi98".to_string()]
+        );
+        assert_eq!(方案結果.文件路徑, 方案目錄.join("recipe.toml"));
+        let 方案原文 = fs::read_to_string(&方案結果.文件路徑).unwrap();
+        assert!(方案原文.contains("wubi86, wubi98"));
+        let 方案說明 = assert_ok!(配方說明::從文件讀取(&方案結果.文件路徑));
+        assert_eq!(方案說明.recipe.id.as_deref(), Some("rime-wubi"));
+        assert!(方案說明.recipe.dependencies.is_empty());
     }
 }
