@@ -46,12 +46,164 @@ pub fn 是本地路徑引用(文本: &str) -> bool {
         || 跳過盤符前綴偏移(t) > 0
 }
 
-/// 解析後的配方引用 (`[repo]:<name>` 統一語法)
+/// 判斷字符串是否爲合法的配方參數紐 (`[A-Za-z0-9_\-\u{4E00}-\u{9FFF}]+`, 與佔位符規則一致)
+fn 是合法參數紐(紐: &str) -> bool {
+    !紐.is_empty()
+        && 紐
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '-' || ('\u{4E00}'..='\u{9FFF}').contains(&c))
+}
+
+/// 若詞元爲 `紐=值` 形式的配方參數賦值 (紐須爲純參數標識符, 不含路徑或冒號), 返回 `(紐, 值)`
+pub fn 解析參數賦值(詞: &str) -> Option<(&str, &str)> {
+    let (紐, 值) = 詞.split_once('=')?;
+    if 是合法參數紐(紐) {
+        Some((紐, 值))
+    } else {
+        None
+    }
+}
+
+/// 解析命令行包安裝詞元序列 (如 `:octagram schema=luna_pinyin variant=hans`) 爲有序處方步驟:
+/// - 配方引用後緊跟的 `紐=值` 詞元自動歸屬於前一個配方;
+/// - 零參數或全部爲 `紐=值` 時, 若當前目錄存在 `recipe.toml`, 自動歸屬當前目錄 `.`;
+/// - 參數出現在目標配方之前或同一配方重複賦值時報錯防呆.
+pub fn 解析安裝參數(參數列表: &[String], 當前目錄: Option<&Path>) -> anyhow::Result<Vec<處方步驟>> {
+    let 當前目錄有配方 = || 當前目錄.is_some_and(|dir| dir.join("recipe.toml").is_file());
+
+    if 參數列表.is_empty() {
+        if 當前目錄有配方() {
+            return Ok(vec![處方步驟::簡寫配方(".".into())]);
+        }
+        bail!(
+            "當前目錄未找到 recipe.toml, 請指定要處理的配方引用 (如 :preset, luna-pinyin 或 .)"
+        );
+    }
+
+    if 參數列表.iter().all(|詞| 解析參數賦值(詞).is_some()) {
+        if !當前目錄有配方() {
+            bail!(
+                "參數 [{}] 之前未指定目標配方, 且當前目錄未找到 recipe.toml",
+                參數列表[0]
+            );
+        }
+        let mut 參數表 = BTreeMap::new();
+        for 詞 in 參數列表 {
+            let (紐, 值) = 解析參數賦值(詞).expect("已確認全部爲參數賦值");
+            if 參數表.contains_key(紐) {
+                bail!("配方 [.] 重複指定了參數: {}", 紐);
+            }
+            參數表.insert(紐.to_string(), 值.to_string());
+        }
+        return Ok(vec![處方步驟::調用配方(配方調用 {
+            recipe: ".".into(),
+            params: 參數表,
+        })]);
+    }
+
+    let mut 調用列表: Vec<配方調用> = Vec::new();
+    for 詞 in 參數列表 {
+        if let Some((紐, 值)) = 解析參數賦值(詞) {
+            let Some(當前調用) = 調用列表.last_mut() else {
+                let 示例配方 = 參數列表
+                    .iter()
+                    .find(|s| 解析參數賦值(s).is_none())
+                    .map(String::as_str)
+                    .unwrap_or(":octagram");
+                bail!(
+                    "參數 [{}] 須緊跟在目標配方之後 (例如: {} {})",
+                    詞,
+                    示例配方,
+                    詞
+                );
+            };
+            if 當前調用.params.contains_key(紐) {
+                bail!("配方 [{}] 重複指定了參數: {}", 當前調用.recipe, 紐);
+            }
+            當前調用.params.insert(紐.to_string(), 值.to_string());
+        } else {
+            if 詞.trim().is_empty() {
+                bail!("配方引用不能爲空");
+            }
+            調用列表.push(配方調用 {
+                recipe: 詞.clone(),
+                params: BTreeMap::new(),
+            });
+        }
+    }
+
+    Ok(調用列表
+        .into_iter()
+        .map(|調用| {
+            if 調用.params.is_empty() {
+                處方步驟::簡寫配方(調用.recipe)
+            } else {
+                處方步驟::調用配方(調用)
+            }
+        })
+        .collect())
+}
+
+fn 校驗子配方名稱(原始: &str, 倉庫: &str, 名稱: &str) -> anyhow::Result<()> {
+    // 針對東風破舊式冒號行內傳參 (如 emoji:customize:schema=luna_pinyin) 給出友好遷移提示
+    if let Some((前段, 參數段)) = 名稱.split_once(':') {
+        if 參數段.contains('=') {
+            let 建議目標 = if 倉庫.is_empty() {
+                format!(":{前段}")
+            } else {
+                format!("{倉庫}:{前段}")
+            };
+            bail!(
+                "配方引用 [{}] 不支持冒號行內傳參, 請以空格分隔寫在配方之後 (例如: {} {})",
+                原始,
+                建議目標,
+                參數段.replace(',', " ")
+            );
+        }
+    }
+    if 名稱.contains('=') {
+        let 空格參數 = 名稱.replace(',', " ");
+        if 倉庫.is_empty() {
+            bail!(
+                "無效的配方引用 [{}]: 參數須緊跟在目標配方之後, 以空格分隔 (例如: . {} 或 :配方名 {})",
+                原始,
+                空格參數,
+                空格參數
+            );
+        }
+        bail!(
+            "配方引用 [{}] 不支持冒號行內傳參, 請以空格分隔寫在配方之後 (例如: {} {})",
+            原始,
+            倉庫,
+            空格參數
+        );
+    }
+    if 名稱.contains(':') || 名稱.contains('\\') {
+        bail!("無效的子配方名稱 [{}]: 不得包含反斜槓或額外冒號", 原始);
+    }
+    if 名稱.starts_with('/') || 名稱.ends_with('/') {
+        bail!(
+            "無效的子配方名稱 [{}]: 必須使用倉庫內相對路徑 (不得以 `/` 開頭或結尾)",
+            原始
+        );
+    }
+    for 段 in 名稱.split('/') {
+        if 段.is_empty() || 段 == "." || 段 == ".." {
+            bail!(
+                "無效的子配方名稱 [{}]: 不得包含空路徑段, `.` 或父目錄引用 `..`",
+                原始
+            );
+        }
+    }
+    Ok(())
+}
+
+/// 解析後的配方引用 (`[repo]:<name>` 統一語法, 支持倉庫相對子路徑如 `others/recipes/full`)
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum 配方引用 {
-    /// 僅查當前生效名錄或本地配方文件 `<name>.recipe.toml` (如 `:preset`, `:extra`, `:customize`)
+    /// 僅查當前生效名錄或本地配方文件 `<name>.recipe.toml` (如 `:preset`, `:extra`, `:others/recipes/full`)
     名錄配方(String),
-    /// 指定倉庫或本地目錄內的命名子配方/名錄條目 (如 `rime/plum:extra`, `emoji:customize`, `.:extra`, `../plum:extra`)
+    /// 指定倉庫或本地目錄內的命名子配方/名錄條目 (如 `rime/plum:extra`, `emoji:customize`, `iDvel/rime-ice:others/recipes/full`, `.:extra`)
     倉庫子配方 { 倉庫: String, 名稱: String },
     /// 普通配方簡寫, 完整配方名片或本地路徑 (如 `prelude`, `lotem/rime-octagram-data@hant`, `.`, `./my-pkg`)
     名稱或倉庫(String),
@@ -72,16 +224,7 @@ impl 配方引用 {
             if 名稱.is_empty() {
                 bail!("無效的配方引用 [{}]: 冒號後缺少配方名", 原始);
             }
-            if 名稱.contains(':')
-                || 名稱.contains('/')
-                || 名稱.contains('\\')
-                || 名稱.contains("..")
-            {
-                bail!(
-                    "無效的子配方名稱 [{}]: 不得包含路徑分隔符, 父目錄引用或額外冒號",
-                    原始
-                );
-            }
+            校驗子配方名稱(原始, 倉庫, 名稱)?;
             if 倉庫.is_empty() {
                 Ok(Self::名錄配方(名稱.to_string()))
             } else {
@@ -92,6 +235,46 @@ impl 配方引用 {
             }
         } else {
             Ok(Self::名稱或倉庫(文本.to_string()))
+        }
+    }
+}
+
+/// 配方依賴項: 支持簡寫字符串或帶參數的結構化配方調用
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(untagged)]
+pub enum 配方依賴 {
+    /// 簡寫配方引用 (如 "prelude", ":preset", "lotem/rime-octagram-data@{variant}")
+    簡寫(String),
+    /// 帶參數的配方調用 (如 { recipe = "emoji:customize", params = { schema = "{schema}" } })
+    調用(配方調用),
+}
+
+impl From<&str> for 配方依賴 {
+    fn from(s: &str) -> Self {
+        Self::簡寫(s.to_string())
+    }
+}
+
+impl From<String> for 配方依賴 {
+    fn from(s: String) -> Self {
+        Self::簡寫(s)
+    }
+}
+
+impl 配方依賴 {
+    /// 將依賴中的字符串字段按參數表展開 `{param}` 佔位符
+    pub fn 展開佔位符(&self, 參數表: &BTreeMap<String, String>) -> anyhow::Result<Self> {
+        match self {
+            Self::簡寫(s) => Ok(Self::簡寫(展開佔位符(s, 參數表)?)),
+            Self::調用(調用) => Ok(Self::調用(調用.展開佔位符(參數表)?)),
+        }
+    }
+
+    /// 轉換爲可交由展開器執行的 `處方步驟`
+    pub fn 轉爲處方步驟(self) -> 處方步驟 {
+        match self {
+            Self::簡寫(s) => 處方步驟::簡寫配方(s),
+            Self::調用(調用) => 處方步驟::調用配方(調用),
         }
     }
 }
@@ -118,6 +301,20 @@ pub struct 配方調用 {
     pub recipe: String,
     #[serde(default)]
     pub params: BTreeMap<String, String>,
+}
+
+impl 配方調用 {
+    /// 將配方引用與參數表中的所有字符串按參數表展開 `{param}` 佔位符
+    pub fn 展開佔位符(&self, 參數表: &BTreeMap<String, String>) -> anyhow::Result<Self> {
+        let mut 展開參數 = BTreeMap::new();
+        for (紐, 值) in &self.params {
+            展開參數.insert(紐.clone(), 展開佔位符(值, 參數表)?);
+        }
+        Ok(Self {
+            recipe: 展開佔位符(&self.recipe, 參數表)?,
+            params: 展開參數,
+        })
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -151,16 +348,7 @@ impl 處方步驟 {
     pub fn 展開佔位符(&self, 參數表: &BTreeMap<String, String>) -> anyhow::Result<Self> {
         match self {
             Self::簡寫配方(s) => Ok(Self::簡寫配方(展開佔位符(s, 參數表)?)),
-            Self::調用配方(調用) => {
-                let mut 展開參數 = BTreeMap::new();
-                for (紐, 值) in &調用.params {
-                    展開參數.insert(紐.clone(), 展開佔位符(值, 參數表)?);
-                }
-                Ok(Self::調用配方(配方調用 {
-                    recipe: 展開佔位符(&調用.recipe, 參數表)?,
-                    params: 展開參數,
-                }))
-            }
+            Self::調用配方(調用) => Ok(Self::調用配方(調用.展開佔位符(參數表)?)),
             Self::加入方案(步驟) => {
                 let mut 展開方案 = Vec::with_capacity(步驟.add.len());
                 for 方案 in &步驟.add {
@@ -227,9 +415,9 @@ pub struct 配方元數據 {
     /// 詞法作用域名錄列表 (僅在本配方展開依賴與步驟時生效)
     #[serde(default)]
     pub catalogs: Vec<String>,
-    /// 傳遞依賴列表 (支持簡稱, owner/repo@branch 與 `{param}` 佔位符)
+    /// 傳遞依賴列表 (支持簡稱, owner/repo@branch, `{ recipe, params }` 結構化調用與 `{param}` 佔位符)
     #[serde(default)]
-    pub dependencies: Vec<String>,
+    pub dependencies: Vec<配方依賴>,
     /// 行內簡寫步驟 (亦可改寫在頂層 `[[steps]]`)
     #[serde(default)]
     pub steps: Vec<處方步驟>,
@@ -276,7 +464,16 @@ impl 配方說明 {
     ) -> anyhow::Result<BTreeMap<String, String>> {
         for 紐 in 傳入參數.keys() {
             if !self.params.contains_key(紐) {
-                bail!("配方 [{}] 不接受未知參數: {}", 配方名, 紐);
+                if self.params.is_empty() {
+                    bail!("配方 [{}] 不接受未知參數 [{}] (該配方不接受任何參數)", 配方名, 紐);
+                }
+                let 可接受: Vec<&str> = self.params.keys().map(String::as_str).collect();
+                bail!(
+                    "配方 [{}] 不接受未知參數 [{}] (支持參數: {})",
+                    配方名,
+                    紐,
+                    可接受.join(", ")
+                );
             }
         }
 
@@ -300,7 +497,22 @@ impl 配方說明 {
                     結果.insert(紐.clone(), v);
                 }
                 None if 定義.required => {
-                    bail!("配方 [{}] 缺少必填參數: {}", 配方名, 紐);
+                    let 說明片段 = match (&定義.description, 定義.values.is_empty()) {
+                        (Some(描述), false) => {
+                            format!(" ({}; 可選: {})", 描述, 定義.values.join(", "))
+                        }
+                        (Some(描述), true) => format!(" ({})", 描述),
+                        (None, false) => format!(" (可選: {})", 定義.values.join(", ")),
+                        (None, true) => String::new(),
+                    };
+                    bail!(
+                        "配方 [{}] 缺少必填參數: {}{} (例: {} {}=<值>)",
+                        配方名,
+                        紐,
+                        說明片段,
+                        配方名,
+                        紐
+                    );
                 }
                 None => {}
             }
@@ -322,7 +534,7 @@ pub struct 名錄配方項 {
     #[serde(default)]
     pub catalogs: Vec<String>,
     #[serde(default)]
-    pub dependencies: Vec<String>,
+    pub dependencies: Vec<配方依賴>,
     #[serde(default)]
     pub install: Option<安裝規則>,
     #[serde(default)]
@@ -665,8 +877,10 @@ patch = { config = "{schema}", key = "grammar", value = "{__include: grammar:/{v
 "#;
         let 說明 = assert_ok!(配方說明::從文本解析(原文));
 
-        // 缺少必填參數應報錯
-        assert_err!(說明.解析參數("octagram", &BTreeMap::new()));
+        // 缺少必填參數應報錯並附帶示例提示
+        let 缺參錯誤 = assert_err!(說明.解析參數("octagram", &BTreeMap::new())).to_string();
+        assert!(缺參錯誤.contains("schema"));
+        assert!(缺參錯誤.contains("octagram schema="));
 
         // 傳入非法枚舉值應報錯
         let mut 非法參數 = BTreeMap::new();
@@ -674,11 +888,14 @@ patch = { config = "{schema}", key = "grammar", value = "{__include: grammar:/{v
         非法參數.insert("variant".into(), "jp".into());
         assert_err!(說明.解析參數("octagram", &非法參數));
 
-        // 傳入未知參數應報錯
+        // 傳入未知參數應報錯並提示支持的參數紐
         let mut 未知參數 = BTreeMap::new();
         未知參數.insert("schema".into(), "luna_pinyin".into());
         未知參數.insert("scheam".into(), "typo".into());
-        assert_err!(說明.解析參數("octagram", &未知參數));
+        let 未知錯誤 = assert_err!(說明.解析參數("octagram", &未知參數)).to_string();
+        assert!(未知錯誤.contains("scheam"));
+        assert!(未知錯誤.contains("schema"));
+        assert!(未知錯誤.contains("variant"));
 
         // 正常補全默認值並正確展開 YAML 行內映射中的佔位符
         let mut 合法參數 = BTreeMap::new();
@@ -686,8 +903,11 @@ patch = { config = "{schema}", key = "grammar", value = "{__include: grammar:/{v
         let 已解析 = assert_ok!(說明.解析參數("octagram", &合法參數));
         assert_eq!(已解析.get("variant").map(String::as_str), Some("hant"));
 
-        let 展開依賴 = assert_ok!(展開佔位符(&說明.recipe.dependencies[0], &已解析));
-        assert_eq!(展開依賴, "lotem/rime-octagram-data@hant");
+        let 展開依賴 = assert_ok!(說明.recipe.dependencies[0].展開佔位符(&已解析));
+        assert_eq!(
+            展開依賴,
+            配方依賴::簡寫("lotem/rime-octagram-data@hant".into())
+        );
 
         let 全部步驟 = 說明.全部步驟();
         let 展開步驟 = assert_ok!(全部步驟[0].展開佔位符(&已解析));
@@ -710,6 +930,10 @@ patch = { config = "{schema}", key = "grammar", value = "{__include: grammar:/{v
             配方引用::名錄配方("preset".into())
         );
         assert_eq!(
+            assert_ok!(配方引用::解析(":others/recipes/full")),
+            配方引用::名錄配方("others/recipes/full".into())
+        );
+        assert_eq!(
             assert_ok!(配方引用::解析("rime/plum:extra")),
             配方引用::倉庫子配方 {
                 倉庫: "rime/plum".into(),
@@ -721,6 +945,13 @@ patch = { config = "{schema}", key = "grammar", value = "{__include: grammar:/{v
             配方引用::倉庫子配方 {
                 倉庫: "emoji".into(),
                 名稱: "customize".into(),
+            }
+        );
+        assert_eq!(
+            assert_ok!(配方引用::解析("iDvel/rime-ice:others/recipes/full")),
+            配方引用::倉庫子配方 {
+                倉庫: "iDvel/rime-ice".into(),
+                名稱: "others/recipes/full".into(),
             }
         );
         assert_eq!(
@@ -745,6 +976,13 @@ patch = { config = "{schema}", key = "grammar", value = "{__include: grammar:/{v
             配方引用::倉庫子配方 {
                 倉庫: ".".into(),
                 名稱: "extra".into(),
+            }
+        );
+        assert_eq!(
+            assert_ok!(配方引用::解析(".:others/recipes/dev")),
+            配方引用::倉庫子配方 {
+                倉庫: ".".into(),
+                名稱: "others/recipes/dev".into(),
             }
         );
         assert_eq!(
@@ -775,13 +1013,142 @@ patch = { config = "{schema}", key = "grammar", value = "{__include: grammar:/{v
         assert!(!是本地路徑引用("rime/rime-prelude"));
         assert!(!是本地路徑引用("lotem/rime-octagram-data@hant"));
 
-        // 非法輸入應報錯
+        // 非法子路徑與冒號越界輸入應報錯
         assert_err!(配方引用::解析(""));
         assert_err!(配方引用::解析(":"));
         assert_err!(配方引用::解析("rime/plum:"));
         assert_err!(配方引用::解析("rime/plum:../secret"));
-        assert_err!(配方引用::解析("rime/plum:sub/name"));
+        assert_err!(配方引用::解析("rime/plum:a/../secret"));
+        assert_err!(配方引用::解析("rime/plum:./local"));
+        assert_err!(配方引用::解析("rime/plum:/abs"));
+        assert_err!(配方引用::解析("rime/plum:recipes/"));
+        assert_err!(配方引用::解析("rime/plum:a//b"));
+        assert_err!(配方引用::解析(r"rime/plum:a\b"));
         assert_err!(配方引用::解析("rime/plum:a:b"));
+
+        // 針對舊式冒號行內傳參應報錯並給出空格傳參提示
+        let 提示1 = assert_err!(配方引用::解析("emoji:customize:schema=luna_pinyin")).to_string();
+        assert!(提示1.contains("emoji:customize schema=luna_pinyin"));
+        let 提示2 = assert_err!(配方引用::解析(":octagram:schema=luna_pinyin,variant=hans"))
+            .to_string();
+        assert!(提示2.contains(":octagram schema=luna_pinyin variant=hans"));
+        let 提示3 = assert_err!(配方引用::解析("octagram:schema=luna_pinyin")).to_string();
+        assert!(提示3.contains("octagram schema=luna_pinyin"));
+        let 提示4 = assert_err!(配方引用::解析(":schema=luna_pinyin")).to_string();
+        assert!(提示4.contains(". schema=luna_pinyin"));
+    }
+
+    #[test]
+    fn 測試包安裝參數解析_空格傳參與多配方與當前目錄與防呆() {
+        let 轉列表 = |xs: &[&str]| xs.iter().map(|s| (*s).to_string()).collect::<Vec<_>>();
+
+        // 1. 單配方多參數, 含特殊字符值 (逗號, 冒號, 等號, 空格, 空值, 中文紐)
+        let 步驟 = assert_ok!(解析安裝參數(
+            &轉列表(&[
+                ":octagram",
+                "schema=luna_pinyin",
+                "variant=hans",
+                "include={__include: grammar:/hans}",
+                "tags=a,b,c",
+                "expr=k=v",
+                "prefix=",
+                "title=我的 方案",
+                "目標方案=朙月拼音",
+            ]),
+            None
+        ));
+        assert_eq!(步驟.len(), 1);
+        match &步驟[0] {
+            處方步驟::調用配方(調用) => {
+                assert_eq!(調用.recipe, ":octagram");
+                assert_eq!(調用.params.get("schema").map(String::as_str), Some("luna_pinyin"));
+                assert_eq!(調用.params.get("variant").map(String::as_str), Some("hans"));
+                assert_eq!(
+                    調用.params.get("include").map(String::as_str),
+                    Some("{__include: grammar:/hans}")
+                );
+                assert_eq!(調用.params.get("tags").map(String::as_str), Some("a,b,c"));
+                assert_eq!(調用.params.get("expr").map(String::as_str), Some("k=v"));
+                assert_eq!(調用.params.get("prefix").map(String::as_str), Some(""));
+                assert_eq!(調用.params.get("title").map(String::as_str), Some("我的 方案"));
+                assert_eq!(調用.params.get("目標方案").map(String::as_str), Some("朙月拼音"));
+            }
+            other => panic!("預期調用配方, 實際得到: {:?}", other),
+        }
+
+        // 2. 多配方混合安裝, 各參數精準歸屬前一個配方; 帶 `=` 的本地路徑不被誤判爲參數
+        let 混合 = assert_ok!(解析安裝參數(
+            &轉列表(&[
+                "prelude",
+                "emoji:customize",
+                "schema=luna_pinyin",
+                ":octagram",
+                "schema=luna_pinyin",
+                "variant=hans",
+                "./dir=1",
+            ]),
+            None
+        ));
+        assert_eq!(混合.len(), 4);
+        assert_eq!(混合[0], 處方步驟::簡寫配方("prelude".into()));
+        assert_eq!(
+            混合[1],
+            處方步驟::調用配方(配方調用 {
+                recipe: "emoji:customize".into(),
+                params: BTreeMap::from([("schema".into(), "luna_pinyin".into())]),
+            })
+        );
+        assert_eq!(
+            混合[2],
+            處方步驟::調用配方(配方調用 {
+                recipe: ":octagram".into(),
+                params: BTreeMap::from([
+                    ("schema".into(), "luna_pinyin".into()),
+                    ("variant".into(), "hans".into()),
+                ]),
+            })
+        );
+        assert_eq!(混合[3], 處方步驟::簡寫配方("./dir=1".into()));
+
+        // 3. 當前目錄有 recipe.toml 時, 零參數與全參數模式均自動歸屬 `.`
+        let tmp = tempfile::tempdir().unwrap();
+        let 空目錄 = tmp.path().join("empty");
+        fs::create_dir_all(&空目錄).unwrap();
+        let 配方目錄 = tmp.path().join("my-rime");
+        fs::create_dir_all(&配方目錄).unwrap();
+        fs::write(配方目錄.join("recipe.toml"), "[recipe]\nname = \"test\"\n").unwrap();
+
+        assert_eq!(
+            assert_ok!(解析安裝參數(&[], Some(&配方目錄))),
+            vec![處方步驟::簡寫配方(".".into())]
+        );
+        assert_eq!(
+            assert_ok!(解析安裝參數(&轉列表(&["variant=hans"]), Some(&配方目錄))),
+            vec![處方步驟::調用配方(配方調用 {
+                recipe: ".".into(),
+                params: BTreeMap::from([("variant".into(), "hans".into())]),
+            })]
+        );
+        assert_err!(解析安裝參數(&[], Some(&空目錄)));
+        assert_err!(解析安裝參數(&轉列表(&["variant=hans"]), Some(&空目錄)));
+
+        // 4. 防呆: 參數出現在目標配方之前 (即便當前目錄有 recipe.toml) 必須報錯; 重複賦值必須報錯
+        let 順序錯 = assert_err!(解析安裝參數(
+            &轉列表(&["schema=luna_pinyin", ":octagram"]),
+            Some(&配方目錄)
+        ))
+        .to_string();
+        assert!(順序錯.contains(":octagram schema=luna_pinyin"));
+
+        assert_err!(解析安裝參數(
+            &轉列表(&[":octagram", "schema=a", "schema=b"]),
+            None
+        ));
+        assert_err!(解析安裝參數(
+            &轉列表(&["variant=hant", "variant=hans"]),
+            Some(&配方目錄)
+        ));
+        assert_err!(解析安裝參數(&轉列表(&[""]), None));
     }
 
     #[test]
@@ -791,12 +1158,15 @@ patch = { config = "{schema}", key = "grammar", value = "{__include: grammar:/{v
         // preset, extra, all 均爲無 source 的純元配方條目
         let 預設 = 名錄.recipes.get("preset").expect("內置名錄應包含 preset");
         assert!(預設.source.is_none());
-        assert!(預設.dependencies.contains(&"prelude".to_string()));
-        assert!(預設.dependencies.contains(&"luna-pinyin".to_string()));
+        assert!(預設.dependencies.contains(&配方依賴::from("prelude")));
+        assert!(預設.dependencies.contains(&配方依賴::from("luna-pinyin")));
 
         let 全部 = 名錄.recipes.get("all").expect("內置名錄應包含 all");
         assert!(全部.source.is_none());
-        assert_eq!(全部.dependencies, vec![":preset", ":extra"]);
+        assert_eq!(
+            全部.dependencies,
+            vec![配方依賴::from(":preset"), 配方依賴::from(":extra")]
+        );
 
         // 內置名錄中所有聲明了 source 的條目皆須爲完整的配方名片 (owner/repo)
         for (配方名, 條目) in &名錄.recipes {
@@ -810,12 +1180,15 @@ patch = { config = "{schema}", key = "grammar", value = "{__include: grammar:/{v
             }
         }
 
-        // 合併附加名錄應覆蓋同名條目並新增條目
+        // 合併附加名錄應覆蓋同名條目並新增條目, 並支持結構化帶參依賴
         let 附加 = assert_ok!(配方名錄::從文本解析(
             r#"
 [recipes.custom]
 name = "自定義集合"
-dependencies = ["prelude", "my-pkg"]
+dependencies = [
+  "prelude",
+  { recipe = ":octagram", params = { schema = "luna_pinyin", variant = "hans" } },
+]
 
 [recipes.my-pkg]
 name = "自定義包"
@@ -824,7 +1197,19 @@ source = "lotem/rime-my-pkg"
         ));
         名錄.合併(附加);
         let 自定義 = 名錄.recipes.get("custom").expect("合併後應包含 custom");
-        assert_eq!(自定義.dependencies, vec!["prelude", "my-pkg"]);
+        assert_eq!(
+            自定義.dependencies,
+            vec![
+                配方依賴::from("prelude"),
+                配方依賴::調用(配方調用 {
+                    recipe: ":octagram".into(),
+                    params: BTreeMap::from([
+                        ("schema".into(), "luna_pinyin".into()),
+                        ("variant".into(), "hans".into()),
+                    ]),
+                }),
+            ]
+        );
         assert_eq!(
             名錄.recipes.get("my-pkg").and_then(|r| r.source.as_deref()),
             Some("lotem/rime-my-pkg")

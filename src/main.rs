@@ -1,9 +1,9 @@
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 use structopt::StructOpt;
 
 use rime::{
     frontend, get_rime, 下載參數, 加入輸入方案列表, 安裝源, 工作場地, 工作區配置, 展開家目錄,
-    展開處方計劃, 執行配方計劃, 測試輸入法固件, 處方步驟, 製備輸入法固件, 計劃動作,
+    展開處方計劃, 執行配方計劃, 測試輸入法固件, 解析安裝參數, 製備輸入法固件, 計劃動作,
     設置引擎構建與整備參數, 處方執行選項, 選擇輸入方案, 載入工作區名錄, 配置補丁,
     部署輸入法固件, 默認工作區, 顯式場地標記,
 };
@@ -170,7 +170,7 @@ enum 子命令 {
     Deploy,
     /// 下載配方包與其傳遞依賴 (無參數時自動讀取當前目錄 recipe.toml)
     Download {
-        /// 要下載的配方引用 (支持 :preset, repo:name, ., .:name, *.recipe.toml 等)
+        /// 要下載的配方引用與參數 (如 :preset, :octagram schema=luna_pinyin variant=hans, ., .:name)
         recipes: Vec<String>,
         #[structopt(flatten)]
         下載選項: 下載選項,
@@ -200,7 +200,7 @@ enum 子命令 {
         /// 安裝完畢後順帶構建, 測試並部署至目標位置
         #[structopt(long = "deploy")]
         部署: bool,
-        /// 要安裝的配方引用 (支持 :preset, repo:name, ., .:name, *.recipe.toml 等)
+        /// 要安裝的配方引用與參數 (如 :preset, emoji:customize schema=luna_pinyin, ., .:name)
         recipes: Vec<String>,
         #[structopt(flatten)]
         下載選項: 下載選項,
@@ -302,21 +302,6 @@ fn 輸出環境信息(場地: &工作場地, vars: &[String]) -> anyhow::Result<
     Ok(())
 }
 
-fn 解析命令行配方列表(
-    recipes: Vec<String>,
-    當前目錄: Option<&Path>,
-) -> anyhow::Result<Vec<處方步驟>> {
-    if !recipes.is_empty() {
-        return Ok(recipes.into_iter().map(處方步驟::簡寫配方).collect());
-    }
-    if 當前目錄.is_some_and(|dir| dir.join("recipe.toml").is_file()) {
-        return Ok(vec![處方步驟::簡寫配方(".".into())]);
-    }
-    anyhow::bail!(
-        "當前目錄未找到 recipe.toml, 請指定要處理的配方引用 (如 :preset, luna-pinyin 或 .)"
-    );
-}
-
 fn main() -> anyhow::Result<()> {
     let 參數 = 命令行參數::from_args();
     if 參數.靜默 && 參數.詳細 > 0 {
@@ -350,7 +335,7 @@ fn main() -> anyhow::Result<()> {
         }
         子命令::Download { recipes, 下載選項 } => {
             let 當前目錄 = std::env::current_dir().ok();
-            let 步驟列表 = 解析命令行配方列表(recipes, 當前目錄.as_deref())?;
+            let 步驟列表 = 解析安裝參數(&recipes, 當前目錄.as_deref())?;
             let 選項 = 處方執行選項 {
                 不下載: false,
                 白跑: false,
@@ -397,7 +382,7 @@ fn main() -> anyhow::Result<()> {
             下載選項,
         } => {
             let 當前目錄 = std::env::current_dir().ok();
-            let 步驟列表 = 解析命令行配方列表(recipes, 當前目錄.as_deref())?;
+            let 步驟列表 = 解析安裝參數(&recipes, 當前目錄.as_deref())?;
             let 選項 = 處方執行選項 {
                 不下載,
                 白跑,

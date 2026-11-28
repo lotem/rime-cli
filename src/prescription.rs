@@ -299,6 +299,19 @@ struct 已解析配方 {
     基準目錄: Option<PathBuf>,
 }
 
+fn 構造子配方文件路徑(倉庫根目錄: &Path, 子配方名: &str) -> PathBuf {
+    let mut 路徑 = 倉庫根目錄.to_path_buf();
+    let mut 段列表 = 子配方名.split('/').peekable();
+    while let Some(段) = 段列表.next() {
+        if 段列表.peek().is_none() {
+            路徑.push(format!("{段}.recipe.toml"));
+        } else {
+            路徑.push(段);
+        }
+    }
+    路徑
+}
+
 fn 規範化本地路徑(路徑文本: &str, 基準目錄: Option<&Path>) -> PathBuf {
     let 展開後 = 展開家目錄(Path::new(路徑文本.trim()));
     let 完整路徑 = if 展開後.is_relative() {
@@ -494,9 +507,9 @@ impl 計劃展開器<'_> {
     ) -> anyhow::Result<已解析配方> {
         match 配方引用::解析(原始引用)? {
             配方引用::名錄配方(名稱) => {
-                // 在當前所屬倉庫/目錄內優先查找 <name>.recipe.toml
+                // 在當前所屬倉庫/目錄內優先查找 <name>.recipe.toml (支持相對子路徑如 others/recipes/full)
                 if let Some(當前倉庫) = 所在倉庫 {
-                    let 子說明路徑 = 當前倉庫.路徑.join(format!("{名稱}.recipe.toml"));
+                    let 子說明路徑 = 構造子配方文件路徑(&當前倉庫.路徑, &名稱);
                     if 子說明路徑.is_file() {
                         let 說明 = 配方說明::從文件讀取(&子說明路徑)?;
                         let 倉庫名錄路徑 = 當前倉庫.路徑.join("catalog.toml");
@@ -598,8 +611,8 @@ impl 計劃展開器<'_> {
                     None
                 };
 
-                // 按約定順序查找: 優先 <name>.recipe.toml, 其次倉庫內 catalog.toml [recipes.<name>]
-                let 子說明路徑 = 倉庫路徑.join(format!("{名稱}.recipe.toml"));
+                // 按約定順序查找: 優先 <name>.recipe.toml (支持相對子路徑), 其次倉庫內 catalog.toml [recipes.<name>]
+                let 子說明路徑 = 構造子配方文件路徑(&倉庫路徑, &名稱);
                 let (mut 說明, 來自倉庫名錄) = if 子說明路徑.is_file() {
                     (配方說明::從文件讀取(&子說明路徑)?, false)
                 } else if let Some(條目) = 倉庫名錄.as_ref().and_then(|c| c.recipes.get(&名稱))
@@ -876,11 +889,11 @@ impl 計劃展開器<'_> {
                 Cow::Borrowed(名錄)
             };
 
-        // 4. 保序後序遍歷: 先展開全部依賴 (支持依賴字符串中的 {param} 佔位符)
+        // 4. 保序後序遍歷: 先展開全部依賴 (支持簡寫與帶參數調用中的 {param} 佔位符)
         for 依賴模板 in &說明.recipe.dependencies {
-            let 展開依賴 = 展開佔位符(依賴模板, &參數表)?;
+            let 展開依賴 = 依賴模板.展開佔位符(&參數表)?;
             self.展開步驟(
-                &處方步驟::簡寫配方(展開依賴),
+                &展開依賴.轉爲處方步驟(),
                 &作用域名錄,
                 下級所屬倉庫,
                 下級基準,
@@ -1684,5 +1697,104 @@ patch = { config = "default", key = "menu/page_size", value = "7" }
         assert_eq!(結果.已執行補丁數, 1);
         assert!(場地.源碼場地.join("default.yaml").exists());
         assert!(!場地.源碼場地.join("stray.yaml").exists());
+    }
+
+    #[test]
+    fn 測試命令行空格傳參與帶參依賴與子目錄子配方() {
+        let tmp = tempfile::tempdir().unwrap();
+        let 場地 = 工作場地::從工作區(tmp.path().join("ws"));
+
+        // 1. 準備遠端緩存倉庫 iDvel/rime-ice, 其子配方置於 others/recipes/ 子目錄
+        let ice_dir = 場地.下載場地.join("iDvel/rime-ice");
+        fs::create_dir_all(ice_dir.join("others/recipes")).unwrap();
+        fs::create_dir_all(ice_dir.join("cn_dicts")).unwrap();
+        fs::write(ice_dir.join("rime_ice.schema.yaml"), "schema: rime_ice\n").unwrap();
+        fs::write(ice_dir.join("cn_dicts/base.dict.yaml"), "name: base\n").unwrap();
+        fs::write(
+            ice_dir.join("others/recipes/cn_dicts.recipe.toml"),
+            r#"
+[recipe]
+name = "霧凇詞庫子配方"
+
+[install]
+source = ["cn_dicts/**"]
+"#,
+        )
+        .unwrap();
+        fs::write(
+            ice_dir.join("others/recipes/full.recipe.toml"),
+            r#"
+[recipe]
+name = "霧凇完整子配方"
+dependencies = [
+  ":others/recipes/cn_dicts",
+  { recipe = ":octagram", params = { schema = "{schema}", variant = "{variant}" } },
+]
+
+[install]
+source = ["rime_ice.schema.yaml"]
+
+[params]
+schema = { default = "rime_ice" }
+variant = { default = "hans", values = ["hant", "hans"] }
+"#,
+        )
+        .unwrap();
+
+        // 準備八股文依賴倉庫 (僅白跑不切換分支, 確保路徑存在)
+        fs::create_dir_all(場地.下載場地.join("lotem/rime-octagram-data")).unwrap();
+
+        // 通過命令行空格傳參調用子目錄子配方: iDvel/rime-ice:others/recipes/full variant=hant
+        let 命令行詞元: Vec<String> = [
+            "iDvel/rime-ice:others/recipes/full",
+            "schema=rime_ice",
+            "variant=hant",
+        ]
+        .iter()
+        .map(|s| (*s).to_string())
+        .collect();
+        let 步驟列表 = assert_ok!(crate::解析安裝參數(&命令行詞元, None));
+
+        let 白跑選項 = 處方執行選項 {
+            不下載: true,
+            白跑: true,
+            ..Default::default()
+        };
+        let 白跑結果 = assert_ok!(執行配方計劃(
+            &步驟列表,
+            &工作區配置::default(),
+            &場地,
+            &白跑選項
+        ));
+        let 摘要: Vec<String> = 白跑結果.計劃.iter().map(ToString::to_string).collect();
+        assert_eq!(
+            摘要,
+            vec![
+                "install iDvel/rime-ice",
+                "install lotem/rime-octagram-data",
+                "install lotem/rime-octagram-data@hant",
+                "patch rime_ice grammar {__include: grammar:/hant}",
+                "install iDvel/rime-ice",
+            ]
+        );
+
+        // 2. 實際從本地目錄調用子目錄子配方 (:others/recipes/cn_dicts), 驗證文件從倉庫根目錄正確安裝
+        let 實跑選項 = 處方執行選項 {
+            不下載: true,
+            白跑: false,
+            本地配方目錄: Some(ice_dir.clone()),
+            ..Default::default()
+        };
+        let 本地詞元 = vec![":others/recipes/cn_dicts".to_string()];
+        let 本地步驟 = assert_ok!(crate::解析安裝參數(&本地詞元, Some(&ice_dir)));
+        let 實跑結果 = assert_ok!(執行配方計劃(
+            &本地步驟,
+            &工作區配置::default(),
+            &場地,
+            &實跑選項
+        ));
+        assert_eq!(實跑結果.已安裝配方數, 1);
+        assert!(場地.源碼場地.join("cn_dicts/base.dict.yaml").exists());
+        assert!(!場地.源碼場地.join("rime_ice.schema.yaml").exists());
     }
 }
