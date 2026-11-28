@@ -4,7 +4,6 @@ pub mod catalog;
 pub mod deploy;
 pub mod download;
 pub mod frontend;
-pub mod get_rime;
 pub mod install;
 pub mod manifest;
 pub mod package;

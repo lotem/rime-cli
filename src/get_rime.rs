@@ -1,7 +1,7 @@
-use crate::download::下載參數;
 use indicatif::{ProgressBar, ProgressStyle};
 use regex::Regex;
 use reqwest::{self, header::CONTENT_LENGTH};
+use rime_plum::下載參數;
 use sha2::{Digest, Sha256};
 use std::{
     fs::File,
@@ -360,9 +360,12 @@ fn 解壓並更新引擎(文件名: &String) -> anyhow::Result<()> {
 }
 
 #[cfg(not(windows))]
-fn 解壓並更新引擎(_文件名: &String) -> anyhow::Result<()> {
-    // 解壓更新鼠須管的rime引擎庫
-    todo!("還不會做呢!");
+fn 解壓並更新引擎(文件名: &str) -> anyhow::Result<()> {
+    anyhow::bail!(
+        "當前平台 ({}) 暫不支持自動解壓更新引擎庫 (壓縮包已保存至 {}), 請手動安裝或使用系統包管理器",
+        std::env::consts::OS,
+        文件名
+    )
 }
 
 pub fn 更新引擎庫(版本: &str, 參數: &下載參數) -> anyhow::Result<()> {

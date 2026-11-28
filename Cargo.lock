@@ -1512,9 +1512,19 @@ dependencies = [
  "claims",
  "console",
  "env_logger",
+ "indicatif",
  "log",
+ "regex",
+ "reqwest",
  "rime-plum",
+ "serde",
+ "sevenz-rust2",
+ "sha2",
  "structopt",
+ "tokio",
+ "windows",
+ "windows-version",
+ "winreg 0.55.0",
 ]
 
 [[package]]
@@ -1532,15 +1542,9 @@ dependencies = [
  "librime-sys",
  "log",
  "regex",
- "reqwest",
  "serde",
- "sevenz-rust2",
- "sha2",
  "tempfile",
- "tokio",
  "toml",
- "windows",
- "windows-version",
  "winreg 0.55.0",
 ]
 
