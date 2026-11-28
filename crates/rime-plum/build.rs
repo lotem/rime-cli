@@ -15,6 +15,13 @@ fn main() {
     } else if cfg!(unix) {
         println!("cargo:rustc-env=LD_LIBRARY_PATH={dir_str}");
     } else if cfg!(windows) {
-        println!("cargo:rustc-env=PATH={dir_str}");
+        match std::env::var("PATH") {
+            Ok(path) if !path.is_empty() => {
+                println!("cargo:rustc-env=PATH={dir_str};{path}");
+            }
+            _ => {
+                println!("cargo:rustc-env=PATH={dir_str}");
+            }
+        }
     }
 }

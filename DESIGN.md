@@ -2,7 +2,7 @@
 
 `rime-cli` 是新一代 Rime 輸入法配方管理器與數據構建工具, 整合了早期 `rime-make` 原型的四場地管線思想與 `librime` 引擎調用能力, 旨在取代傳統 `/plum/` (`rime-install`) 腳本, 提供跨平台, 可重現, 支持離線構建與測試的配方管理體系.
 
-本倉庫以 Cargo Workspace 同時提供純庫接口 (`rime-plum` crate) 與命令行入口 (`rime-cli` crate, 二進制名 `rime`), 既可用於終端日常管理與 CI 自動化構建, 也可作爲圖形配置程序的後端.
+本倉庫以 Cargo Workspace 同時提供純庫接口 (`rime-plum` crate) 與命令行入口 (`rime-cli` crate, 二進制名 `rime`), 既可用於終端日常管理與 CI 自動化構建, 也可作爲圖形配置程序的後端. 其中 `rime-plum` 不依賴任何終端界面或 HTTP 框架, 提供可插拔的下載進度回調 (`下載進度回調`), 且將 C++ `librime` 綁定置於默認開啓的可選特性 (`librime`) 之下, 關閉默認特性時可純 Rust 零 C++ 依賴編譯並與未來的 R²ime 純 Rust 引擎無衝突並存.
 
 ---
 
@@ -155,7 +155,7 @@ steps = [
 
 ### 3. 詞法作用域名錄與倉庫上下文
 
-- 啓動時按順序疊加基礎名錄: **內置 `default_catalog.toml` -> `<RIME_WORKSPACE>/config.toml` 的 `catalogs` -> 當前目錄 `./catalog.toml` (若存在)**.
+- **離線優先基礎名錄**: 啓動時按順序疊加 **內置 `default_catalog.toml` -> `<RIME_WORKSPACE>/config.toml` 的 `catalogs` -> 當前目錄 `./catalog.toml` (若存在)**. 默認開箱即可完全離線查表與白跑; 若需跟隨遠端動態更新的官方名錄, 用家可在 `~/.rime/config.toml` 中主動加入 `catalogs = ["rime/plum"]`.
 - 當展開某個具體配方時, 若其聲明了 `[recipe].catalogs` 或所屬倉庫根目錄存在 `catalog.toml`, 系統以 RAII 詞法作用域臨時疊加一份局部名錄, **僅在展開該配方的 `dependencies` 與 `steps` 期間生效**, 返回後自動釋放, 絕不污染調用方或兄弟配方.
 - 每個展開步驟均攜帶 [倉庫上下文] (`所屬倉庫`), 確保遠端配方內部的 `:<name>` 始終在自身所屬倉庫內查找, 不會被用家當前工作目錄中的同名文件劫持.
 
@@ -188,7 +188,7 @@ sequenceDiagram
     CLI->>FS: 1. 載入 config.toml 與生效名錄 (含詞法作用域名錄)
     CLI->>FS: 2. 展開依賴圖 (去重 + 循環檢測) 並同步遠端倉庫 -> pkg/
     CLI->>FS: 3. 分流編譯期源碼 -> src/, 運行時資源 -> stage/
-    CLI->>FS: 4. 執行步驟 (add / patch / select) -> src/*.custom.yaml
+    CLI->>FS: 4. 執行步驟 (add / patch -> src/*.custom.yaml; select -> target/user.yaml)
     Note over CLI,FS: 若指定 --dry-run (白跑), 僅輸出展開計劃後結束, 不落盤
     CLI->>FS: 5. (--build / --deploy) RimeDeploy(src -> stage/build)
     CLI->>FS: 6. (--deploy) RimeInitialize(stage) 驗證方案會話
@@ -199,17 +199,18 @@ sequenceDiagram
 
 | 子命令 | 輸入場地 | 輸出場地 | `librime` `RimeTraits` 映射 | 職責說明 |
 | :--- | :--- | :--- | :--- | :--- |
+| `rime new [name]` | 目標目錄現有文件 | `<目錄>/recipe.toml` | *(不調用 `librime`)* | 智能腳手架: 探測目錄內 `*.schema.yaml` 自動選擇方案倉庫或個人配置模板, 既有文件絕不覆蓋. |
 | `rime list [-l] [keywords...]` | 生效名錄 | *(標準輸出)* | *(不調用 `librime`)* | 只讀列出當前生效名錄 (保留 TOML 原序; 帶參數時按命令行順序展開). |
 | `rime env [vars...]` | 工作區與系統環境 | *(標準輸出)* | *(不調用 `librime`)* | 查詢 `RIME_WORKSPACE`, 四場地路徑, `RIME_FRONTEND` 與已探測前端. |
 | `rime download [-s] [recipes...]` | 遠端 Git 倉庫 | `DOWNLOAD_DIR/<方家>/<名字>` | *(不調用 `librime`)* | 下載目標配方及其傳遞依賴至 `pkg/`, 支持 `-s/--select` 選單. |
 | `rime install [-s] [--no-download] [--dry-run] [--build] [--deploy] [recipes...]` | `DOWNLOAD_DIR` / 本地目錄 | `SOURCE_DIR` 及 `STAGING_DIR` (可串聯構建與部署) | 執行 `add`/`patch`/`select`/`build`/`test` 時按需調用 | 展開配方依賴與步驟並分流安裝; `--dry-run` 爲白跑預覽; `-s/--select` 啓動終端多選菜單. |
 | `rime add <schemata...>` | `SOURCE_DIR` | `SOURCE_DIR/default.custom.yaml` | `shared/user = SOURCE_DIR`, `staging = STAGING_DIR/build` | 向 `default.custom.yaml` 的 `patch/schema_list` 追加輸入方案. |
 | `rime patch <cfg> <k> <v>` | `SOURCE_DIR` | `SOURCE_DIR/<cfg>.custom.yaml` | `shared/user = SOURCE_DIR`, `staging = STAGING_DIR/build` | 調用 `RimeLeversApi` 生成與手寫格式一致的配置補丁. |
-| `rime select <schema>` | `SOURCE_DIR` | `SOURCE_DIR/user.yaml` | `shared/user = SOURCE_DIR` | 記錄 `var/previously_selected_schema`. |
+| `rime select <schema>` | `TARGET_DIR/user.yaml` | `TARGET_DIR/user.yaml` | `shared/user/prebuilt/staging = TARGET_DIR` | 就地讀寫目標目錄 `user.yaml` 的 `var/previously_selected_schema`, 保留既有運行時紐且不污染 `src/` 與 `stage/`. |
 | `rime build` | `SOURCE_DIR` | `STAGING_DIR/build` | `shared/user = SOURCE_DIR`, `prebuilt/staging = STAGING_DIR/build` | 編譯方案與詞典二進制至 `stage/build/`. |
 | `rime test [schemata...]` | `STAGING_DIR` | *(測試結果)* | `shared/user = STAGING_DIR`, `prebuilt/staging = STAGING_DIR/build` | 針對 `stage/` 啓動會話並模擬按鍵驗證方案可用性, 測試後清理臨時狀態. |
-| `rime deploy` | `STAGING_DIR` | `TARGET_DIR` | *(不調用 `librime`)* | 遞歸同步 `stage/` 內容至部署目標, 不破壞目標目錄既有個人詞庫 (`*.userdb`). |
-| `rime get [tag]` | GitHub Releases | 本機引擎庫 | *(不調用 `librime`)* | 下載並校驗 `librime` 引擎動態庫更新. |
+| `rime deploy` | `STAGING_DIR` | `TARGET_DIR` | *(不調用 `librime`)* | 遞歸同步 `stage/` 內容至部署目標, 不破壞目標目錄既有個人詞庫 (`*.userdb`) 與 `user.yaml`. |
+| `rime get [tag]` | GitHub Releases | 本機引擎庫 | *(不調用 `librime`)* | 下載並校驗 `librime` 引擎動態庫更新 (當前支持 Windows 小狼毫). |
 
 ---
 
@@ -225,6 +226,5 @@ sequenceDiagram
 ## 七. 後續演進與預留能力
 
 - **自定義預處理構建鉤子 (`[recipe].build`)**: 已在 `配方元數據` 預留 `build` 欄位, 未來用於支持從原始語料編譯 `.gram`, 調用 `opencc_dict` 生成 `.ocd2` 或運行腳本生成韻書.
-- **配方腳手架 (`rime new`)**: 自動掃描現有方案倉庫或初始化個人配置目錄, 生成起步 `recipe.toml`.
-- **`rime select` 部署聯動**: 評估將初始方案選擇寫入整備區或部署階段同步至目標前端.
-- **圖形化前端集成**: 直接依賴 `rime-plum` crate 作爲配方管理後端, 複用名錄查詢, 計劃展開與部署管線.
+- **圖形化前端集成**: 直接依賴 `rime-plum` crate (並掛載自定義 `下載進度回調`) 作爲配方管理後端, 複用名錄查詢, 計劃展開與部署管線.
+- **R²ime 純 Rust 引擎後端**: 依託 `rime-plum` 的可選 `librime` 特性邊界, 未來可平滑引入純 Rust 編譯與測試後端而不破壞既有配方生態.

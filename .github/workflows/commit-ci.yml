@@ -4,18 +4,21 @@ on:
   push:
     branches:
       - '*'
+    tags:
+      - 'v*'
   pull_request:
     branches:
       - '*'
-    tags:
-      - '*'
   workflow_dispatch:
 
-jobs:
+permissions:
+  contents: read
 
+jobs:
   build-and-test:
     runs-on: ${{ matrix.os }}
     strategy:
+      fail-fast: false
       matrix:
         os: [ubuntu-latest, windows-latest, macos-latest]
     steps:
@@ -28,26 +31,56 @@ jobs:
           tool: cargo-make
 
       - name: Install librime
-        run: |
-          cargo make pre-build
+        run: cargo make pre-build
 
-      - name: Build
+      - name: Check formatting and docs (Linux)
+        if: runner.os == 'Linux'
         run: |
-          cargo make build-release
+          cargo fmt --check
+          RUSTDOCFLAGS="-D warnings" cargo doc -p rime-plum --no-default-features --no-deps
 
-      # Test on Windows not ok yet
-      #- name: Test
-      #  run: |
-      #    cargo test --release
+      - name: Clippy
+        run: |
+          cargo make clippy
+          cargo clippy -p rime-plum --no-default-features --all-targets -- -D warnings
+
+      - name: Test (pure Rust rime-plum)
+        run: cargo test -p rime-plum --no-default-features -- --test-threads=1
+
+      - name: Test (full workspace with librime)
+        if: runner.os == 'Linux' || runner.os == 'macOS'
+        run: cargo make test
+
+      - name: Build release
+        run: cargo make build-release
 
       - name: Prepare package
-        if: runner.os == 'Windows' || runner.os == 'macOS'
-        run: |
-          cargo make package-release
+        run: cargo make package-release
 
       - name: Archive production artifacts
-        if: runner.os == 'Windows' || runner.os == 'macOS'
         uses: actions/upload-artifact@v4
         with:
           name: rime-cli-${{ runner.os }}
           path: rime-cli-${{ runner.os }}${{ runner.os == 'Windows' && '.7z' || '.tar.gz' }}
+
+  release:
+    needs: build-and-test
+    if: startsWith(github.ref, 'refs/tags/v')
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - name: Download release artifacts
+        uses: actions/download-artifact@v4
+        with:
+          path: dist
+          merge-multiple: true
+
+      - name: Create GitHub Release
+        uses: softprops/action-gh-release@v2
+        with:
+          generate_release_notes: true
+          files: |
+            dist/rime-cli-Linux.tar.gz
+            dist/rime-cli-macOS.tar.gz
+            dist/rime-cli-Windows.7z

@@ -106,8 +106,16 @@ args = ["x", "-y", "-o${CARGO_MAKE_WORKING_DIRECTORY}/librime", "${CARGO_MAKE_WO
 
 [tasks.package-release]
 description = "分流任務: 將編譯產物與動態庫打包爲相應平台的壓縮包"
+linux_alias = "package-release-linux"
 mac_alias = "package-release-mac"
 windows_alias = "package-release-windows"
+
+[tasks.package-release-linux]
+description = "爲 Linux 平台收集二進位檔與文檔, 並打包爲 tar.gz"
+script = '''
+cp target/release/rime ./
+tar -czf rime-cli-Linux.tar.gz rime LICENSE README.md
+'''
 
 [tasks.package-release-mac]
 description = "爲 macOS 平台收集二進位檔, 動態庫與插件, 建立軟連結並打包爲 tar.gz"
@@ -117,7 +125,7 @@ cp librime/dist/lib/librime.${RIME_VERSION}.dylib ./
 cp -r librime/dist/lib/rime-plugins ./
 ln -sf librime.${RIME_VERSION}.dylib librime.1.dylib
 ln -sf librime.1.dylib librime.dylib
-tar -czf rime-cli-macOS.tar.gz rime librime.${RIME_VERSION}.dylib librime.1.dylib librime.dylib rime-plugins
+tar -czf rime-cli-macOS.tar.gz rime librime.${RIME_VERSION}.dylib librime.1.dylib librime.dylib rime-plugins LICENSE README.md
 '''
 
 [tasks.package-release-windows]
@@ -126,5 +134,5 @@ script_runner = "powershell"
 script = '''
 cp target/release/rime.exe ./
 cp librime/dist/lib/rime.dll ./
-7z a rime-cli-Windows.7z rime.exe rime.dll
+7z a rime-cli-Windows.7z rime.exe rime.dll LICENSE README.md
 '''

@@ -21,8 +21,8 @@
 ## 項目架構約定
 
 - **Cargo Workspace 雙包結構**:
-  - `crates/rime-plum` (`rime-plum` crate): 純 Rust 庫 (不依賴命令行與終端 TUI 庫), 負責配方名錄, 依賴規劃, 下載安裝, 補丁構建與前端部署, 供 `rime-cli` 與圖形前端共用.
-  - 根目錄 (`rime-cli` crate, `[[bin]] name = "rime"`): 薄殼命令行入口 (`src/main.rs`) 與終端交互界面 (`src/ui.rs`).
+  - `crates/rime-plum` (`rime-plum` crate): 純 Rust 庫 (不依賴命令行, 終端 TUI 與 HTTP 客戶端庫; `librime` 綁定爲默認開啓的可選特性, 下載進度通過 `下載進度回調` 向上報告), 負責配方名錄, 依賴規劃, 下載安裝, 補丁構建與前端部署, 供 `rime-cli` 與圖形前端共用.
+  - 根目錄 (`rime-cli` crate, `[[bin]] name = "rime"`): 薄殼命令行入口 (`src/main.rs`), 終端交互界面 (`src/ui.rs`) 與引擎庫下載子命令 (`src/get_rime.rs`).
 - **工作區與四場地管線** (`src/main.rs` 全局場地參數):
   - `RIME_WORKSPACE` (`--workspace`, 默認 `~/.rime`): 全局工作區根路徑, 下設本機配置文件 `<RIME_WORKSPACE>/config.toml` (存儲本機 `[profile.*]` 與默認 `catalogs`, 搭配全局 `--profile`) 及以下四個場地.
   - `DOWNLOAD_DIR` (`--download-dir`, 默認 `<RIME_WORKSPACE>/pkg`): 配方包 Git 倉庫本地緩存.
