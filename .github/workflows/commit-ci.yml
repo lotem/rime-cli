@@ -57,11 +57,21 @@ jobs:
       - name: Prepare package
         run: cargo make package-release
 
-      - name: Archive production artifacts
+      - name: Archive production artifacts (Unix)
+        if: runner.os != 'Windows'
         uses: actions/upload-artifact@v4
         with:
           name: rime-cli-${{ runner.os }}
-          path: rime-cli-${{ runner.os }}${{ runner.os == 'Windows' && '.7z' || '.tar.gz' }}
+          path: rime-cli-${{ runner.os }}.tar.gz
+
+      - name: Archive production artifacts (Windows)
+        if: runner.os == 'Windows'
+        uses: actions/upload-artifact@v4
+        with:
+          name: rime-cli-Windows
+          path: |
+            rime-cli-Windows.7z
+            rime-cli-Windows.zip
 
   release:
     needs: build-and-test
@@ -84,3 +94,4 @@ jobs:
             dist/rime-cli-Linux.tar.gz
             dist/rime-cli-macOS.tar.gz
             dist/rime-cli-Windows.7z
+            dist/rime-cli-Windows.zip

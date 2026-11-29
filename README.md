@@ -4,6 +4,22 @@ Rime 輸入法配方管理器與數據構建工具, 集成 `librime` 編譯, 補
 
 本倉庫以 Cargo Workspace 提供純庫包 (`rime-plum`, 位於 [crates/rime-plum](crates/rime-plum)) 與命令行包 (`rime-cli`, 二進制名 `rime`), 可作爲圖形配置程序或 CI 流水線的後端, 並與未來的 `rime` 核心引擎庫無衝突並存. 完整架構設計與工作區管線詳見 [DESIGN.md](DESIGN.md).
 
+## 安裝
+
+無需 Rust 工具鏈, 可直接通過 [rime/plum](https://github.com/rime/plum) 一鍵腳本從 GitHub Releases 下載最新預編譯版本至 `~/.rime/bin`:
+
+```bash
+# macOS / Linux
+curl -fsSL https://raw.githubusercontent.com/rime/plum/master/rime-install | bash
+```
+
+```powershell
+# Windows (PowerShell)
+irm https://raw.githubusercontent.com/rime/plum/master/rime-install.ps1 | iex
+```
+
+亦可前往 [Releases](https://github.com/lotem/rime-cli/releases/latest) 手動下載對應平台的壓縮包 (Linux `tar.gz`, macOS `tar.gz`, Windows `zip` / `7z`).
+
 ## 快速上手
 
 ### 1. 檢視環境與可用配方名錄
@@ -131,7 +147,7 @@ cargo make build            # 構建工作區 (rime-plum 與 rime-cli)
 cargo make test             # 單線程運行全部單元測試 (避免 librime 單例競態)
 cargo make clippy           # 嚴格靜態檢查 (-D warnings)
 cargo make run list         # 運行 rime 命令行工具
-cargo make package-release  # 打包當前平台發佈歸檔 (Linux/macOS tar.gz, Windows 7z)
+cargo make package-release  # 打包當前平台發佈歸檔 (Linux/macOS tar.gz, Windows zip 與 7z)
 ```
 
 若僅驗證純 Rust 庫 `rime-plum` (不依賴 C++ `librime`), 可關閉默認特性運行:

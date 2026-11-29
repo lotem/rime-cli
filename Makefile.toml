@@ -129,10 +129,11 @@ tar -czf rime-cli-macOS.tar.gz rime librime.${RIME_VERSION}.dylib librime.1.dyli
 '''
 
 [tasks.package-release-windows]
-description = "爲 Windows 平台收集二進位檔與 dll, 並打包爲 7z 壓縮包"
+description = "爲 Windows 平台收集二進位檔與 dll, 並同時打包爲 7z 與 zip 壓縮包"
 script_runner = "powershell"
 script = '''
 cp target/release/rime.exe ./
 cp librime/dist/lib/rime.dll ./
 7z a rime-cli-Windows.7z rime.exe rime.dll LICENSE README.md
+7z a -tzip rime-cli-Windows.zip rime.exe rime.dll LICENSE README.md
 '''
