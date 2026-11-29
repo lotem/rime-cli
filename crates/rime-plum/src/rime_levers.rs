@@ -57,19 +57,39 @@ pub fn 測試輸入法固件(整備場地: &Path, 衆方案: &[String]) -> anyho
         整備場地.display(),
         衆方案
     );
-    let 默認配置文件 = 整備場地.join("build").join("default.yaml");
+    let 編譯產物場地 = 整備場地.join("build");
+    let 默認配置文件 = 編譯產物場地.join("default.yaml");
     if !默認配置文件.exists() {
         bail!("整備區尚未完成構建, 缺少文件: {}", 默認配置文件.display());
     }
 
-    let 用戶配置文件 = 整備場地.join("user.yaml");
-    let 原有內容 = if 用戶配置文件.exists() {
-        Some(std::fs::read(&用戶配置文件)?)
-    } else {
-        None
-    };
+    // 測試會話使用隔離的臨時 user_data_dir, 避免 librime 在 STAGING_DIR 中留下 *.userdb / user.yaml 等運行時狀態
+    let 臨時用戶目錄 = tempfile::Builder::new().prefix("rime-test-").tempdir()?;
+    let 臨時整備目錄 = 臨時用戶目錄.path().join("build");
+    std::fs::create_dir_all(&臨時整備目錄)?;
 
-    設置引擎構建與整備參數(整備場地, 整備場地)?;
+    let 共享數據目錄〇 = CString::new(整備場地.to_str().ok_or(anyhow!("路徑編碼轉換錯誤"))?)?;
+    let 編譯產物目錄〇 = CString::new(編譯產物場地.to_str().ok_or(anyhow!("路徑編碼轉換錯誤"))?)?;
+    let 臨時用戶目錄〇 = CString::new(
+        臨時用戶目錄
+            .path()
+            .to_str()
+            .ok_or(anyhow!("路徑編碼轉換錯誤"))?,
+    )?;
+    let 臨時整備目錄〇 = CString::new(臨時整備目錄.to_str().ok_or(anyhow!("路徑編碼轉換錯誤"))?)?;
+    let 品名〇 = CString::new(env!("CARGO_PKG_NAME"))?;
+    let 版本〇 = CString::new(env!("CARGO_PKG_VERSION"))?;
+
+    let mut 啓動參數: RimeTraits = rime_struct_new!();
+    啓動參數.data_size = std::mem::size_of::<RimeTraits>() as std::ffi::c_int;
+    啓動參數.shared_data_dir = 共享數據目錄〇.as_ptr();
+    啓動參數.user_data_dir = 臨時用戶目錄〇.as_ptr();
+    啓動參數.prebuilt_data_dir = 編譯產物目錄〇.as_ptr();
+    啓動參數.staging_dir = 臨時整備目錄〇.as_ptr();
+    啓動參數.distribution_name = 品名〇.as_ptr();
+    啓動參數.distribution_code_name = 品名〇.as_ptr();
+    啓動參數.distribution_version = 版本〇.as_ptr();
+    rime_api_call!(setup, &mut 啓動參數);
     rime_api_call!(initialize, std::ptr::null_mut());
 
     let 會話 = rime_api_call!(create_session);
@@ -115,18 +135,8 @@ pub fn 測試輸入法固件(整備場地: &Path, 衆方案: &[String]) -> anyho
 
     rime_api_call!(destroy_session, 會話);
     rime_api_call!(finalize);
-
-    // 恢復或清理測試期間產生的臨時 user.yaml, 保持 STAGING_DIR 純淨可重現
-    match 原有內容 {
-        Some(bytes) => {
-            let _ = std::fs::write(&用戶配置文件, bytes);
-        }
-        None => {
-            if 用戶配置文件.exists() {
-                let _ = std::fs::remove_file(&用戶配置文件);
-            }
-        }
-    }
+    // 顯式先關閉引擎再釋放臨時用戶目錄, 確保 Windows 下所有 userdb 文件句柄均已關閉
+    drop(臨時用戶目錄);
 
     if let Some(err) = 測試錯誤 {
         return Err(err);
@@ -295,7 +305,7 @@ mod tests {
 
     #[test]
     fn 測試配置補丁_全局配置() {
-        let _佔 = 佔用引擎機位.read().unwrap();
+        let _佔 = 佔用引擎機位.read().unwrap_or_else(|e| e.into_inner());
         預備();
         assert_ok!(配置補丁("default", "menu/page_size", "5"));
 
@@ -310,7 +320,7 @@ patch:
 
     #[test]
     fn 測試配置補丁_輸入方案() {
-        let _佔 = 佔用引擎機位.read().unwrap();
+        let _佔 = 佔用引擎機位.read().unwrap_or_else(|e| e.into_inner());
         預備();
         assert_ok!(配置補丁("ohmyrime.schema", "menu/page_size", "9"));
 
@@ -325,7 +335,7 @@ patch:
 
     #[test]
     fn 測試配置補丁_列表值() {
-        let _佔 = 佔用引擎機位.read().unwrap();
+        let _佔 = 佔用引擎機位.read().unwrap_or_else(|e| e.into_inner());
         預備();
         assert_ok!(配置補丁(
             "patch_list",
@@ -348,7 +358,7 @@ patch:
 
     #[test]
     fn 測試配置補丁_字典值() {
-        let _佔 = 佔用引擎機位.read().unwrap();
+        let _佔 = 佔用引擎機位.read().unwrap_or_else(|e| e.into_inner());
         預備();
         assert_ok!(配置補丁(
             "patch_map",
@@ -370,7 +380,7 @@ patch:
 
     #[test]
     fn 測試製備輸入法固件() {
-        let _佔 = 佔用引擎機位.write().unwrap();
+        let _佔 = 佔用引擎機位.write().unwrap_or_else(|e| e.into_inner());
         let 專用測試場地 = std::env::temp_dir().join("rime_levers_tests_build");
         if 專用測試場地.exists() {
             assert_ok!(std::fs::remove_dir_all(&專用測試場地));
@@ -414,7 +424,7 @@ schema:
 
     #[test]
     fn 測試加入輸入方案列表() {
-        let _佔 = 佔用引擎機位.write().unwrap();
+        let _佔 = 佔用引擎機位.write().unwrap_or_else(|e| e.into_inner());
         let 專用測試場地 = std::env::temp_dir().join("rime_levers_tests_add");
         if 專用測試場地.exists() {
             assert_ok!(std::fs::remove_dir_all(&專用測試場地));
@@ -448,7 +458,7 @@ schema:
 
     #[test]
     fn 測試選擇輸入方案() {
-        let _佔 = 佔用引擎機位.write().unwrap();
+        let _佔 = 佔用引擎機位.write().unwrap_or_else(|e| e.into_inner());
         let 專用測試場地 = std::env::temp_dir().join("rime_levers_tests_select");
         if 專用測試場地.exists() {
             assert_ok!(std::fs::remove_dir_all(&專用測試場地));
@@ -478,7 +488,7 @@ schema:
 
     #[test]
     fn 測試源碼與整備分離構建及測試() {
-        let _佔 = 佔用引擎機位.write().unwrap();
+        let _佔 = 佔用引擎機位.write().unwrap_or_else(|e| e.into_inner());
         let 專用測試場地 = std::env::temp_dir().join("rime_levers_tests_src_stage");
         if 專用測試場地.exists() {
             assert_ok!(std::fs::remove_dir_all(&專用測試場地));
@@ -502,6 +512,26 @@ menu:
 schema:
   schema_id: ohmyrime
   name: OhMyRime
+engine:
+  translators:
+    - table_translator
+translator:
+  dictionary: ohmyrime
+  enable_user_dict: true
+"#,
+        ));
+        assert_ok!(write(
+            源碼場地.join("ohmyrime.dict.yaml"),
+            r#"---
+name: ohmyrime
+version: "0.1"
+sort: by_weight
+...
+中州韻	rime	100
+東風破	plum	90
+鼠須管	squirrel	80
+小狼毫	weasel	70
+輸入法	ime	60
 "#,
         ));
 
@@ -510,15 +540,24 @@ schema:
         // 編譯產物應位於 stage/build/ 而非 src/build/
         assert!(整備場地.join("build/default.yaml").exists());
         assert!(整備場地.join("build/ohmyrime.schema.yaml").exists());
+        assert!(整備場地.join("build/ohmyrime.table.bin").exists());
         assert!(!源碼場地.join("build/ohmyrime.schema.yaml").exists());
 
-        // 在 stage/ 場地驗證構建結果
+        // 在 stage/ 場地驗證構建結果, 並確認測試期間不在 stage/ 遺留任何 userdb / user.yaml / installation.yaml
         assert_ok!(測試輸入法固件(&整備場地, &["ohmyrime".to_owned()]));
+        assert!(!整備場地.join("user.yaml").exists());
+        assert!(!整備場地.join("installation.yaml").exists());
+        assert!(!整備場地.join("ohmyrime.userdb").exists());
+        let 整備條目: Vec<String> = std::fs::read_dir(&整備場地)
+            .unwrap()
+            .filter_map(|e| e.ok()?.file_name().into_string().ok())
+            .collect();
+        assert_eq!(整備條目, vec!["build".to_string()]);
     }
 
     #[test]
     fn 測試在目標目錄就地選擇輸入方案_保留既有配置且不建立build子目錄() {
-        let _佔 = 佔用引擎機位.write().unwrap();
+        let _佔 = 佔用引擎機位.write().unwrap_or_else(|e| e.into_inner());
         let 臨時目錄 = tempfile::tempdir().unwrap();
         let 目標目錄 = 臨時目錄.path().join("target_user");
         std::fs::create_dir_all(&目標目錄).unwrap();

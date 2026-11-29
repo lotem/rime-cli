@@ -14,7 +14,7 @@ include = ["src/**", "build.rs", "Cargo.toml", "README.md", "LICENSE"]
 
 [features]
 default = ["librime"]
-librime = ["dep:librime-sys"]
+librime = ["dep:librime-sys", "dep:tempfile"]
 
 [package.metadata.docs.rs]
 no-default-features = true
@@ -30,6 +30,7 @@ librime-sys = { version = "0.5.0", optional = true }
 log = "0.4.26"
 regex = "1.11.1"
 serde = { version = "1.0", features = ["derive"] }
+tempfile = { version = "3.17.1", optional = true }
 toml = { version = "0.9", features = ["preserve_order"] }
 
 [dev-dependencies]

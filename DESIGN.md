@@ -208,8 +208,8 @@ sequenceDiagram
 | `rime patch <cfg> <k> <v>` | `SOURCE_DIR` | `SOURCE_DIR/<cfg>.custom.yaml` | `shared/user = SOURCE_DIR`, `staging = STAGING_DIR/build` | 調用 `RimeLeversApi` 生成與手寫格式一致的配置補丁. |
 | `rime select <schema>` | `TARGET_DIR/user.yaml` | `TARGET_DIR/user.yaml` | `shared/user/prebuilt/staging = TARGET_DIR` | 就地讀寫目標目錄 `user.yaml` 的 `var/previously_selected_schema`, 保留既有運行時紐且不污染 `src/` 與 `stage/`. |
 | `rime build` | `SOURCE_DIR` | `STAGING_DIR/build` | `shared/user = SOURCE_DIR`, `prebuilt/staging = STAGING_DIR/build` | 編譯方案與詞典二進制至 `stage/build/`. |
-| `rime test [schemata...]` | `STAGING_DIR` | *(測試結果)* | `shared/user = STAGING_DIR`, `prebuilt/staging = STAGING_DIR/build` | 針對 `stage/` 啓動會話並模擬按鍵驗證方案可用性, 測試後清理臨時狀態. |
-| `rime deploy` | `STAGING_DIR` | `TARGET_DIR` | *(不調用 `librime`)* | 遞歸同步 `stage/` 內容至部署目標, 不破壞目標目錄既有個人詞庫 (`*.userdb`) 與 `user.yaml`. |
+| `rime test [schemata...]` | `STAGING_DIR` | *(測試結果)* | `shared = STAGING_DIR`, `prebuilt = STAGING_DIR/build`, `user = 臨時目錄` | 使用隔離的臨時用戶目錄對 `stage/` 啓動會話並模擬按鍵驗證方案可用性, 不在 `stage/` 遺留 `*.userdb` 或 `user.yaml`. |
+| `rime deploy` | `STAGING_DIR` | `TARGET_DIR` | *(不調用 `librime`)* | 遞歸同步 `stage/` 可重現內容至部署目標, 主動跳過任何 `*.userdb`, `user.yaml`, `installation.yaml` 與 `sync/`, 絕不覆寫用家個人數據. |
 | `rime get [tag]` | GitHub Releases | 本機引擎庫 | *(不調用 `librime`)* | 下載並校驗 `librime` 引擎動態庫更新 (當前支持 Windows 小狼毫). |
 
 ---
