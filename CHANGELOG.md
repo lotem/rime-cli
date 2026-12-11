@@ -1,3 +1,29 @@
+## [0.2.0] - 2026-12-11
+
+### ⚙️ Miscellaneous Tasks
+
+- Add git-cliff config
+
+### 💼 Other
+
+- 名錄資產索引, YAML 靜態依賴分析
+
+名錄配方項可選字段 provides
+未知配方包自動分析安裝或詢問用家
+rime new 按名錄創建配方模板
+- --frontend 聯動源碼與整備場地至前端用戶目錄, deploy 同目錄退讓
+- 就地部署增加已安裝文件指紋保護
+
+--force 選項覆寫
+- 放寬名錄配方項未知欄位校驗以保持 catalog.toml 向前兼容
+- 探測前端共享數據目錄並作爲後備源碼目錄傳入 librime
+- 就地部署模式下 rime deploy 自動喚起前端重新部署程序
+- 依賴掃描自動跳過可選引用 (?) 與 *.custom 補丁引用
+- 新增 rime catalog sync/add 子命令維護 catalog.toml
+- 配置片段, 不將多變體語言模型與 opencc 條目誤判爲必選依賴
+- 拆分 octagram 配置與數據模型配方, 支持多分支名錄掃描
+- 嚴格以文件名登記 schema/dict 資產, debug 日誌提示內部名稱不一致
+
 ## [0.1.1] - 2026-11-29
 
 ### ⚙️ Miscellaneous Tasks

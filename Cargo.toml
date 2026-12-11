@@ -4,7 +4,7 @@ default-members = [".", "crates/rime-plum"]
 resolver = "2"
 
 [workspace.package]
-version = "0.1.1"
+version = "0.2.0"
 edition = "2021"
 authors = ["Rime Developers"]
 license = "MIT"
@@ -38,7 +38,7 @@ indicatif = "0.17.11"
 log = "0.4.26"
 regex = "1.11.1"
 reqwest = { version = "0.11", features = ["json", "blocking"] }
-rime-plum = { version = "0.1.0", path = "crates/rime-plum" }
+rime-plum = { version = "0.2.0", path = "crates/rime-plum" }
 serde = { version = "1.0", features = ["derive"] }
 sha2 = "0.10"
 structopt = "0.3.26"
