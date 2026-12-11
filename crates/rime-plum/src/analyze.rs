@@ -326,9 +326,7 @@ impl 名錄資產索引 {
         for 條目 in 名錄.recipes.values() {
             if let Some(源) = 條目.source.as_deref() {
                 if let Ok(名片) = 源.parse::<配方名片>() {
-                    *倉庫條目計數
-                        .entry((名片.方家, 名片.名字))
-                        .or_insert(0) += 1;
+                    *倉庫條目計數.entry((名片.方家, 名片.名字)).or_insert(0) += 1;
                 }
             }
         }
@@ -616,7 +614,7 @@ fn 遞歸掃描yaml通用引用(
 fn 掃描方案文件(
     路徑: &Path,
     文件名: &str,
-    自有資產: &mut BTreeSet<資產標識>,
+    方案文件名標識: &str,
     引用表: &mut BTreeMap<資產標識, Vec<String>>,
 ) {
     let 原文 = match fs::read_to_string(路徑) {
@@ -636,7 +634,7 @@ fn 掃描方案文件(
 
     for 文檔 in &文檔列表 {
         if let Some(根映射) = 文檔.as_hash() {
-            // 1. schema.schema_id (自有) 與 schema.dependencies (外部方案依賴)
+            // 1. 校驗 schema.schema_id 與文件名一致性, 並提取 schema.dependencies (外部方案依賴)
             if let Some(schema節點) = 根映射
                 .get(&Yaml::String("schema".to_string()))
                 .and_then(Yaml::as_hash)
@@ -647,7 +645,14 @@ fn 掃描方案文件(
                     .map(str::trim)
                     .filter(|s| !s.is_empty())
                 {
-                    自有資產.insert(資產標識::方案(id.to_string()));
+                    if id != 方案文件名標識 {
+                        log::debug!(
+                            "方案文件 {} 內部的 schema_id [{}] 與文件名不一致, 以文件名 [{}] 登記資產",
+                            文件名,
+                            id,
+                            方案文件名標識
+                        );
+                    }
                 }
                 if let Some(依賴列) = schema節點
                     .get(&Yaml::String("dependencies".to_string()))
@@ -734,7 +739,7 @@ fn 讀取詞典頭部(路徑: &Path) -> anyhow::Result<String> {
 fn 掃描詞典文件(
     路徑: &Path,
     文件名: &str,
-    自有資產: &mut BTreeSet<資產標識>,
+    詞典文件名標識: &str,
     引用表: &mut BTreeMap<資產標識, Vec<String>>,
 ) {
     let 頭部文本 = match 讀取詞典頭部(路徑) {
@@ -762,7 +767,14 @@ fn 掃描詞典文件(
             .map(str::trim)
             .filter(|s| !s.is_empty())
         {
-            自有資產.insert(資產標識::韻書(詞典名.to_string()));
+            if 詞典名 != 詞典文件名標識 {
+                log::debug!(
+                    "韻書文件 {} 內部的 name [{}] 與文件名不一致, 以文件名 [{}] 登記資產",
+                    文件名,
+                    詞典名,
+                    詞典文件名標識
+                );
+            }
         }
         if let Some(導入列) = 根映射
             .get(&Yaml::String("import_tables".to_string()))
@@ -927,13 +939,13 @@ pub fn 掃描目錄資產(目錄: &Path) -> anyhow::Result<目錄掃描結果> {
             if !方案名.is_empty() {
                 探測方案.push(方案名.to_string());
                 自有資產.insert(資產標識::方案(方案名.to_string()));
-                掃描方案文件(路徑, 文件名, &mut 自有資產, &mut 全部引用);
+                掃描方案文件(路徑, 文件名, 方案名, &mut 全部引用);
             }
         } else if let Some(詞典名) = 文件名.strip_suffix(".dict.yaml") {
             if !詞典名.is_empty() {
                 探測韻書.push(詞典名.to_string());
                 自有資產.insert(資產標識::韻書(詞典名.to_string()));
-                掃描詞典文件(路徑, 文件名, &mut 自有資產, &mut 全部引用);
+                掃描詞典文件(路徑, 文件名, 詞典名, &mut 全部引用);
             }
         } else if let Some(配置名) = 文件名.strip_suffix(".yaml") {
             if !配置名.is_empty() {
