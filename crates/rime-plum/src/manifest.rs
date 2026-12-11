@@ -531,9 +531,8 @@ impl 配方說明 {
     }
 }
 
-/// 配方名錄中的單條配方條目
+/// 配方名錄中的單條配方條目 (容忍未來新增的可選元數據欄位以保持向前兼容; 頂層 `配方名錄` 仍嚴格禁止 `[profile]`)
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
 pub struct 名錄配方項 {
     #[serde(default)]
     pub name: Option<String>,
@@ -1669,5 +1668,35 @@ translator:
             .dependencies
             .contains(&配方依賴::from("alice/rime-custom-ext")));
         assert!(說明.recipe.dependencies.contains(&配方依賴::from("prelude")));
+    }
+
+    #[test]
+    fn 測試名錄配方項容忍未來未知欄位且頂層仍禁止profile() {
+        let 含未來欄位 = assert_ok!(配方名錄::從文本解析(
+            r#"
+[recipes.demo]
+name = "示例方案"
+source = "acme/rime-demo"
+provides = ["schema:demo"]
+homepage = "https://example.com"
+license = "MIT"
+tags = ["pinyin", "community"]
+"#
+        ));
+        assert_eq!(
+            含未來欄位.recipes["demo"].source.as_deref(),
+            Some("acme/rime-demo")
+        );
+
+        // 頂層夾帶本機 [profile.*] 依然被嚴格拒絕
+        assert_err!(配方名錄::從文本解析(
+            r#"
+[profile.default]
+frontend = "auto"
+
+[recipes.demo]
+source = "acme/rime-demo"
+"#
+        ));
     }
 }
