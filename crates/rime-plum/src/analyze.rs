@@ -502,16 +502,25 @@ fn 解析跨文件引用(值: &str) -> Option<資產標識> {
     Some(資產標識::配置(配置名.to_string()))
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum 掃描模式 {
+    /// `*.schema.yaml`: 同時提取跨文件 `__include`/`__patch` 與運行時資源 (`grammar.language`, `opencc_config`)
+    方案文件,
+    /// 普通頂層 `*.yaml` 配置片段庫: 僅提取跨文件 `__include`/`__patch`
+    配置片段,
+}
+
 fn 遞歸掃描yaml通用引用(
     節點: &Yaml,
     文件名: &str,
+    模式: 掃描模式,
     引用表: &mut BTreeMap<資產標識, Vec<String>>,
 ) {
     match 節點 {
         Yaml::Hash(映射) => {
             for (紐, 值) in 映射 {
                 let Some(紐名) = 紐.as_str() else {
-                    遞歸掃描yaml通用引用(值, 文件名, 引用表);
+                    遞歸掃描yaml通用引用(值, 文件名, 模式, 引用表);
                     continue;
                 };
                 match 紐名 {
@@ -532,13 +541,13 @@ fn 遞歸掃描yaml通用引用(
                                         );
                                     }
                                 } else {
-                                    遞歸掃描yaml通用引用(項, 文件名, 引用表);
+                                    遞歸掃描yaml通用引用(項, 文件名, 模式, 引用表);
                                 }
                             }
                         }
-                        _ => 遞歸掃描yaml通用引用(值, 文件名, 引用表),
+                        _ => 遞歸掃描yaml通用引用(值, 文件名, 模式, 引用表),
                     },
-                    "opencc_config" => {
+                    "opencc_config" if 模式 == 掃描模式::方案文件 => {
                         if let Some(s) = 值.as_str().map(str::trim).filter(|s| !s.is_empty()) {
                             if !是內置opencc配置(s) {
                                 let 檔名 = Path::new(s)
@@ -553,7 +562,7 @@ fn 遞歸掃描yaml通用引用(
                             }
                         }
                     }
-                    "grammar" => {
+                    "grammar" if 模式 == 掃描模式::方案文件 => {
                         if let Some(grammar_map) = 值.as_hash() {
                             if let Some(語言) = grammar_map
                                 .get(&Yaml::String("language".to_string()))
@@ -568,15 +577,15 @@ fn 遞歸掃描yaml通用引用(
                                 );
                             }
                         }
-                        遞歸掃描yaml通用引用(值, 文件名, 引用表);
+                        遞歸掃描yaml通用引用(值, 文件名, 模式, 引用表);
                     }
-                    _ => 遞歸掃描yaml通用引用(值, 文件名, 引用表),
+                    _ => 遞歸掃描yaml通用引用(值, 文件名, 模式, 引用表),
                 }
             }
         }
         Yaml::Array(列) => {
             for 項 in 列 {
-                遞歸掃描yaml通用引用(項, 文件名, 引用表);
+                遞歸掃描yaml通用引用(項, 文件名, 模式, 引用表);
             }
         }
         _ => {}
@@ -665,7 +674,7 @@ fn 掃描方案文件(
         }
 
         // 3. 通用引用: __include / __patch / opencc_config / grammar.language
-        遞歸掃描yaml通用引用(文檔, 文件名, 引用表);
+        遞歸掃描yaml通用引用(文檔, 文件名, 掃描模式::方案文件, 引用表);
     }
 }
 
@@ -781,8 +790,10 @@ fn 掃描普通配置文件(
             return;
         }
     };
+    // 普通頂層配置片段庫 (如 grammar.yaml, emoji_suggestion.yaml) 常並列多種可選變體供他方按需 __include,
+    // 僅提取其跨文件 __include / __patch, 不將變體內的 grammar.language / opencc_config 視爲必選硬依賴
     for 文檔 in &文檔列表 {
-        遞歸掃描yaml通用引用(文檔, 文件名, 引用表);
+        遞歸掃描yaml通用引用(文檔, 文件名, 掃描模式::配置片段, 引用表);
     }
 }
 
@@ -1179,5 +1190,37 @@ __patch:
         let 報告 = assert_ok!(分析目錄依賴(臨時.path(), &名錄));
         assert!(報告.可自主解析());
         assert_eq!(報告.唯一命中配方列表(), vec!["prelude"]);
+    }
+
+    #[test]
+    fn 測試普通配置片段庫不將多變體語言模型誤判爲必選依賴() {
+        let 臨時 = tempfile::tempdir().unwrap();
+        // 模擬 lotem/rime-octagram-data 的 grammar.yaml: 並列 hant / hans / hant_char / hans_char 四套變體
+        fs::write(
+            臨時.path().join("grammar.yaml"),
+            r#"
+hant:
+  grammar:
+    language: zh-hant-t-essay-bgw
+hans:
+  grammar:
+    language: zh-hans-t-essay-bgw
+hant_char:
+  grammar:
+    language: zh-hant-t-essay-bgc
+hans_char:
+  grammar:
+    language: zh-hans-t-essay-bgc
+"#,
+        )
+        .unwrap();
+
+        let 名錄 = 配方名錄::內置默認();
+        let 報告 = assert_ok!(分析目錄依賴(臨時.path(), &名錄));
+        assert!(
+            報告.外部依賴.is_empty(),
+            "配置片段庫不應將可選變體的 grammar.language 誤報爲硬依賴: {:?}",
+            報告.外部依賴
+        );
     }
 }
