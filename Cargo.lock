@@ -1572,6 +1572,7 @@ dependencies = [
  "log",
  "regex",
  "serde",
+ "sha2",
  "tempfile",
  "toml",
  "winreg 0.55.0",

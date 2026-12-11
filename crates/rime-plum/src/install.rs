@@ -1,15 +1,93 @@
+use std::collections::BTreeMap;
 use std::fs;
 use std::fs::File;
 use std::io::{BufReader, Read};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use anyhow::{bail, Context};
 use regex::Regex;
+use serde::{Deserialize, Serialize};
+use sha2::{Digest, Sha256};
 
 use crate::download::檢出倉庫分支;
 use crate::manifest::安裝規則;
 use crate::package::配方包;
 use crate::recipe::配方名片;
+
+/// 記錄由 `rime install` 寫入的文件指紋 (SHA-256), 用於防止覆寫用家手工修改或既有的配置文件
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct 安裝指紋表 {
+    #[serde(default)]
+    pub files: BTreeMap<String, String>,
+}
+
+impl 安裝指紋表 {
+    pub fn 默認路徑(工作區: &Path) -> PathBuf {
+        工作區.join("installed.toml")
+    }
+
+    /// 嘗試從指定路徑載入指紋表; 若文件不存在則返回空表
+    pub fn 從文件載入(路徑: &Path) -> anyhow::Result<Self> {
+        if !路徑.is_file() {
+            return Ok(Self::default());
+        }
+        let 原文 = fs::read_to_string(路徑)
+            .with_context(|| format!("無法讀取安裝指紋表: {}", 路徑.display()))?;
+        toml::from_str(&原文).with_context(|| format!("解析安裝指紋表失敗: {}", 路徑.display()))
+    }
+
+    /// 將指紋表寫回指定路徑
+    pub fn 保存至文件(&self, 路徑: &Path) -> anyhow::Result<()> {
+        if let Some(父目錄) = 路徑.parent() {
+            fs::create_dir_all(父目錄)?;
+        }
+        let 文本 = toml::to_string_pretty(self).context("序列化安裝指紋表失敗")?;
+        fs::write(路徑, 文本)
+            .with_context(|| format!("無法寫入安裝指紋表: {}", 路徑.display()))?;
+        Ok(())
+    }
+
+    fn 路徑鍵(目標路徑: &Path) -> String {
+        let 規範 = fs::canonicalize(目標路徑).unwrap_or_else(|_| 目標路徑.to_path_buf());
+        規範.to_string_lossy().replace('\\', "/")
+    }
+
+    pub fn 查詢(&self, 目標路徑: &Path) -> Option<&str> {
+        self.files.get(&Self::路徑鍵(目標路徑)).map(String::as_str)
+    }
+
+    pub fn 記錄(&mut self, 目標路徑: &Path, 指紋: String) {
+        self.files.insert(Self::路徑鍵(目標路徑), 指紋);
+    }
+}
+
+fn 計算文件指紋(路徑: &Path) -> anyhow::Result<String> {
+    let mut 讀取器 = BufReader::new(
+        File::open(路徑).with_context(|| format!("無法打開文件以計算指紋: {}", 路徑.display()))?,
+    );
+    let mut hasher = Sha256::new();
+    let mut 緩衝 = [0u8; 8192];
+    loop {
+        let n = 讀取器.read(&mut 緩衝)?;
+        if n == 0 {
+            break;
+        }
+        hasher.update(&緩衝[..n]);
+    }
+    let 摘要 = hasher.finalize();
+    let mut 十六進制 = String::with_capacity(摘要.len() * 2);
+    for 字節 in 摘要 {
+        use std::fmt::Write as _;
+        let _ = write!(&mut 十六進制, "{字節:02x}");
+    }
+    Ok(十六進制)
+}
+
+/// 複製文件時的防呆保護選項
+pub struct 寫入保護<'a> {
+    pub 指紋表: &'a mut 安裝指紋表,
+    pub 強制覆寫: bool,
+}
 
 #[derive(Debug, Clone, Default)]
 pub struct 安裝統計 {
@@ -40,6 +118,18 @@ pub fn 按規則安裝配方(
     整備場地: &Path,
     規則: Option<&安裝規則>,
 ) -> anyhow::Result<安裝統計> {
+    按規則安全安裝配方(配方, 下載場地, 源碼場地, 整備場地, 規則, None)
+}
+
+/// 附帶指紋防呆保護的規則安裝入口 (防止覆蓋未受管或已被用家手工修改的文件)
+pub fn 按規則安全安裝配方(
+    配方: &配方名片,
+    下載場地: &Path,
+    源碼場地: &Path,
+    整備場地: &Path,
+    規則: Option<&安裝規則>,
+    保護: Option<&mut 寫入保護<'_>>,
+) -> anyhow::Result<安裝統計> {
     log::debug!(
         "安裝配方: {配方}, 下載場地: {}, 源碼場地: {}, 整備場地: {}",
         下載場地.display(),
@@ -62,7 +152,7 @@ pub fn 按規則安裝配方(
     // 若本地倉庫爲 Git 倉庫, 確保檢出配方所指定的分支
     檢出倉庫分支(&本地倉庫, 包.倉庫分支())?;
 
-    從目錄安裝配方(&本地倉庫, 源碼場地, 整備場地, 規則)
+    從目錄安全安裝配方(&本地倉庫, 源碼場地, 整備場地, 規則, 保護)
 }
 
 /// 直接從指定本地目錄按默認或自定義規則安裝配方文件 (不改動該目錄的 Git 狀態)
@@ -71,6 +161,17 @@ pub fn 從目錄安裝配方(
     源碼場地: &Path,
     整備場地: &Path,
     規則: Option<&安裝規則>,
+) -> anyhow::Result<安裝統計> {
+    從目錄安全安裝配方(倉庫目錄, 源碼場地, 整備場地, 規則, None)
+}
+
+/// 附帶指紋防呆保護的本地目錄安裝入口
+pub fn 從目錄安全安裝配方(
+    倉庫目錄: &Path,
+    源碼場地: &Path,
+    整備場地: &Path,
+    規則: Option<&安裝規則>,
+    mut 保護: Option<&mut 寫入保護<'_>>,
 ) -> anyhow::Result<安裝統計> {
     if !倉庫目錄.is_dir() {
         bail!("找不到本地配方目錄: {}", 倉庫目錄.display());
@@ -84,7 +185,7 @@ pub fn 從目錄安裝配方(
     );
 
     if let Some(自定義規則) = 規則 {
-        return 按自定義規則複製倉庫(倉庫目錄, 源碼場地, 整備場地, 自定義規則);
+        return 按自定義規則複製倉庫(倉庫目錄, 源碼場地, 整備場地, 自定義規則, 保護);
     }
 
     let mut 統計 = 安裝統計::default();
@@ -108,17 +209,17 @@ pub fn 從目錄安裝配方(
         if 文件類型.is_dir() {
             if 是運行時資源目錄(&文件名) {
                 let 目標子目錄 = 整備場地.join(&文件名);
-                統計 += 遞歸複製目錄(&源路徑, &目標子目錄)?;
+                統計 += 遞歸安全複製目錄(&源路徑, &目標子目錄, 保護.as_deref_mut())?;
             }
         } else if 文件類型.is_file() {
             if 是編譯期源文件(&文件名) {
                 fs::create_dir_all(源碼場地)?;
                 let 目標路徑 = 源碼場地.join(&文件名);
-                統計 += 按需複製文件(&源路徑, &目標路徑)?;
+                統計 += 按需安全複製文件(&源路徑, &目標路徑, 保護.as_deref_mut())?;
             } else if 是運行時資源文件(&文件名) {
                 fs::create_dir_all(整備場地)?;
                 let 目標路徑 = 整備場地.join(&文件名);
-                統計 += 按需複製文件(&源路徑, &目標路徑)?;
+                統計 += 按需安全複製文件(&源路徑, &目標路徑, 保護.as_deref_mut())?;
             }
         }
     }
@@ -131,6 +232,7 @@ fn 按自定義規則複製倉庫(
     源碼場地: &Path,
     整備場地: &Path,
     規則: &安裝規則,
+    mut 保護: Option<&mut 寫入保護<'_>>,
 ) -> anyhow::Result<安裝統計> {
     let 源碼匹配 = 編譯通配符列表(&規則.source)?;
     let 資源匹配 = 編譯通配符列表(&規則.assets)?;
@@ -146,6 +248,7 @@ fn 按自定義規則複製倉庫(
         &資源匹配,
         &排除匹配,
         &mut 統計,
+        &mut 保護,
     )?;
     Ok(統計)
 }
@@ -160,6 +263,7 @@ fn 遍歷並按規則複製(
     資源匹配: &[Regex],
     排除匹配: &[Regex],
     統計: &mut 安裝統計,
+    保護: &mut Option<&mut 寫入保護<'_>>,
 ) -> anyhow::Result<()> {
     for 條目結果 in
         fs::read_dir(當前目錄).with_context(|| format!("無法讀取目錄: {}", 當前目錄.display()))?
@@ -184,6 +288,7 @@ fn 遍歷並按規則複製(
                 資源匹配,
                 排除匹配,
                 統計,
+                保護,
             )?;
             continue;
         }
@@ -210,7 +315,7 @@ fn 遍歷並按規則複製(
         };
         if 屬源碼 {
             let 目標路徑 = 源碼場地.join(相對路徑);
-            *統計 += 按需複製文件(&路徑, &目標路徑)?;
+            *統計 += 按需安全複製文件(&路徑, &目標路徑, 保護.as_deref_mut())?;
             continue;
         }
 
@@ -224,7 +329,7 @@ fn 遍歷並按規則複製(
         };
         if 屬資源 {
             let 目標路徑 = 整備場地.join(相對路徑);
-            *統計 += 按需複製文件(&路徑, &目標路徑)?;
+            *統計 += 按需安全複製文件(&路徑, &目標路徑, 保護.as_deref_mut())?;
         }
     }
     Ok(())
@@ -267,14 +372,51 @@ fn 通配符轉正則(模式: &str) -> anyhow::Result<Regex> {
 pub(crate) fn 按需複製文件(
     源路徑: &Path, 目標路徑: &Path
 ) -> anyhow::Result<安裝統計> {
+    按需安全複製文件(源路徑, 目標路徑, None)
+}
+
+fn 按需安全複製文件(
+    源路徑: &Path,
+    目標路徑: &Path,
+    保護: Option<&mut 寫入保護<'_>>,
+) -> anyhow::Result<安裝統計> {
     if !目標路徑.exists() {
         if let Some(父目錄) = 目標路徑.parent() {
             fs::create_dir_all(父目錄)?;
         }
         log::info!("新增文件: {} -> {}", 源路徑.display(), 目標路徑.display());
         fs::copy(源路徑, 目標路徑)?;
+        if let Some(護) = 保護 {
+            護.指紋表.記錄(目標路徑, 計算文件指紋(目標路徑)?);
+        }
         Ok(安裝統計 { 更新文件數: 1 })
     } else if !文件內容相同(源路徑, 目標路徑)? {
+        if let Some(護) = 保護 {
+            if !護.強制覆寫 {
+                let 現有指紋 = 計算文件指紋(目標路徑)?;
+                let 記錄指紋 = 護.指紋表.查詢(目標路徑);
+                if 記錄指紋 != Some(現有指紋.as_str()) {
+                    let 原因 = if 記錄指紋.is_some() {
+                        "該文件在安裝後被手工修改過"
+                    } else {
+                        "該文件已存在且並非由 rime 安裝"
+                    };
+                    bail!(
+                        "拒絕覆寫既有文件: {} ({}; 若確認要覆寫, 請附帶 --force 參數)",
+                        目標路徑.display(),
+                        原因
+                    );
+                }
+            }
+            log::info!(
+                "覆寫既存文件: {} -> {}",
+                源路徑.display(),
+                目標路徑.display()
+            );
+            fs::copy(源路徑, 目標路徑)?;
+            護.指紋表.記錄(目標路徑, 計算文件指紋(目標路徑)?);
+            return Ok(安裝統計 { 更新文件數: 1 });
+        }
         log::info!(
             "覆寫既存文件: {} -> {}",
             源路徑.display(),
@@ -284,6 +426,11 @@ pub(crate) fn 按需複製文件(
         Ok(安裝統計 { 更新文件數: 1 })
     } else {
         log::debug!("跳過未變動文件: {}", 目標路徑.display());
+        if let Some(護) = 保護 {
+            if 護.指紋表.查詢(目標路徑).is_none() {
+                護.指紋表.記錄(目標路徑, 計算文件指紋(目標路徑)?);
+            }
+        }
         Ok(安裝統計::default())
     }
 }
@@ -345,8 +492,10 @@ fn 是運行時資源目錄(目錄名: &str) -> bool {
     目錄名 == "opencc" || 目錄名 == "lua"
 }
 
-pub(crate) fn 遞歸複製目錄(
-    源目錄: &Path, 目標目錄: &Path
+fn 遞歸安全複製目錄(
+    源目錄: &Path,
+    目標目錄: &Path,
+    mut 保護: Option<&mut 寫入保護<'_>>,
 ) -> anyhow::Result<安裝統計> {
     fs::create_dir_all(目標目錄)?;
     let mut 統計 = 安裝統計::default();
@@ -356,9 +505,9 @@ pub(crate) fn 遞歸複製目錄(
         let 目標路徑 = 目標目錄.join(條目.file_name());
         let 文件類型 = 條目.file_type()?;
         if 文件類型.is_dir() {
-            統計 += 遞歸複製目錄(&源路徑, &目標路徑)?;
+            統計 += 遞歸安全複製目錄(&源路徑, &目標路徑, 保護.as_deref_mut())?;
         } else if 文件類型.is_file() {
-            統計 += 按需複製文件(&源路徑, &目標路徑)?;
+            統計 += 按需安全複製文件(&源路徑, &目標路徑, 保護.as_deref_mut())?;
         }
     }
     Ok(統計)
@@ -495,5 +644,92 @@ mod tests {
         let 模型配方: 配方名片 = assert_ok!("lotem/rime-octagram-data@hant".parse());
         assert_ok!(安裝配方(&模型配方, &下載場地, &源碼場地, &整備場地));
         assert!(整備場地.join("zh-hant-t-essay-bgw.gram").exists());
+    }
+
+    #[test]
+    fn 測試安裝指紋防呆_保護手改與未受管文件並允許強制覆寫() {
+        use claims::assert_err;
+
+        let tmp = tempfile::tempdir().unwrap();
+        let 倉庫 = tmp.path().join("pkg");
+        let 目標 = tmp.path().join("frontend");
+        let 指紋路徑 = 安裝指紋表::默認路徑(tmp.path());
+        fs::create_dir_all(&倉庫).unwrap();
+        fs::create_dir_all(&目標).unwrap();
+
+        // 1. 預置一個並非由 rime 安裝的既有文件, 默認拒絕靜默覆蓋
+        fs::write(倉庫.join("luna_pinyin.schema.yaml"), "version: v1\n").unwrap();
+        fs::write(目標.join("luna_pinyin.schema.yaml"), "user_handwritten\n").unwrap();
+
+        let mut 指紋表 = assert_ok!(安裝指紋表::從文件載入(&指紋路徑));
+        {
+            let mut 保護 = 寫入保護 {
+                指紋表: &mut 指紋表,
+                強制覆寫: false,
+            };
+            let err = assert_err!(從目錄安全安裝配方(
+                &倉庫,
+                &目標,
+                &目標,
+                None,
+                Some(&mut 保護),
+            ));
+            assert!(err.to_string().contains("--force"));
+        }
+        assert_eq!(
+            fs::read_to_string(目標.join("luna_pinyin.schema.yaml")).unwrap(),
+            "user_handwritten\n"
+        );
+
+        // 2. 帶 --force 強制覆寫後, 納入指紋管理並持久化
+        {
+            let mut 保護 = 寫入保護 {
+                指紋表: &mut 指紋表,
+                強制覆寫: true,
+            };
+            assert_ok!(從目錄安全安裝配方(&倉庫, &目標, &目標, None, Some(&mut 保護)));
+        }
+        assert_ok!(指紋表.保存至文件(&指紋路徑));
+        assert_eq!(
+            fs::read_to_string(目標.join("luna_pinyin.schema.yaml")).unwrap(),
+            "version: v1\n"
+        );
+
+        // 3. 上游更新爲 v2, 因目標文件未經手工改動, 無需 --force 即可平滑升級
+        fs::write(倉庫.join("luna_pinyin.schema.yaml"), "version: v2\n").unwrap();
+        let mut 指紋表 = assert_ok!(安裝指紋表::從文件載入(&指紋路徑));
+        {
+            let mut 保護 = 寫入保護 {
+                指紋表: &mut 指紋表,
+                強制覆寫: false,
+            };
+            assert_ok!(從目錄安全安裝配方(&倉庫, &目標, &目標, None, Some(&mut 保護)));
+        }
+        assert_eq!(
+            fs::read_to_string(目標.join("luna_pinyin.schema.yaml")).unwrap(),
+            "version: v2\n"
+        );
+
+        // 4. 用家手工修改該文件後, 上游再更新爲 v3 時觸發防呆拒絕覆寫
+        fs::write(目標.join("luna_pinyin.schema.yaml"), "user_edited_v2\n").unwrap();
+        fs::write(倉庫.join("luna_pinyin.schema.yaml"), "version: v3\n").unwrap();
+        {
+            let mut 保護 = 寫入保護 {
+                指紋表: &mut 指紋表,
+                強制覆寫: false,
+            };
+            let err = assert_err!(從目錄安全安裝配方(
+                &倉庫,
+                &目標,
+                &目標,
+                None,
+                Some(&mut 保護),
+            ));
+            assert!(err.to_string().contains("被手工修改過"));
+        }
+        assert_eq!(
+            fs::read_to_string(目標.join("luna_pinyin.schema.yaml")).unwrap(),
+            "user_edited_v2\n"
+        );
     }
 }

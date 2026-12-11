@@ -30,6 +30,7 @@ librime-sys = { version = "0.5.0", optional = true }
 log = "0.4.26"
 regex = "1.11.1"
 serde = { version = "1.0", features = ["derive"] }
+sha2 = "0.10"
 tempfile = { version = "3.17.1", optional = true }
 toml = { version = "0.9", features = ["preserve_order"] }
 yaml-rust2 = "0.10"

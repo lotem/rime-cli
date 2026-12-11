@@ -229,6 +229,9 @@ enum 子命令 {
         /// 非交互模式下若未知配方包存在無法自動確定的依賴, 忽略並繼續
         #[structopt(long = "ignore-unresolved")]
         忽略未決依賴: bool,
+        /// 允許覆寫目標目錄中未受管或已被手工修改的既有文件
+        #[structopt(short = "f", long = "force")]
+        強制覆寫: bool,
         /// 安裝完畢後順帶構建輸入法固件
         #[structopt(long = "build")]
         構建: bool,
@@ -407,6 +410,7 @@ fn main() -> anyhow::Result<()> {
                 本地配方目錄: 當前目錄.clone(),
                 依賴確認回調: None,
                 忽略未決依賴,
+                強制覆寫: false,
             };
             if !參數.靜默 && std::io::stdin().is_terminal() {
                 選項 = 選項.附帶依賴確認回調(Arc::new(終端依賴確認器));
@@ -456,6 +460,7 @@ fn main() -> anyhow::Result<()> {
             白跑,
             選單,
             忽略未決依賴,
+            強制覆寫,
             構建,
             部署,
             recipes,
@@ -478,6 +483,7 @@ fn main() -> anyhow::Result<()> {
                 本地配方目錄: 當前目錄,
                 依賴確認回調: None,
                 忽略未決依賴,
+                強制覆寫,
             };
             if !參數.靜默 && !白跑 && std::io::stdin().is_terminal() {
                 選項 = 選項.附帶依賴確認回調(Arc::new(終端依賴確認器));

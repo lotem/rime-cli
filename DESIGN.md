@@ -72,10 +72,11 @@ flowchart LR
 顯式 TARGET_DIR (--target-dir) > RIME_FRONTEND (--frontend) > <RIME_WORKSPACE>/target
 ```
 
-當未顯式指定 `TARGET_DIR` 且啓用了 `--frontend` / `RIME_FRONTEND` (或配置檔中的 `frontend`) 時, 爲與現有桌面輸入法前端自身的部署流程與手寫補丁 (`*.custom.yaml`) 無縫兼容, 未顯式指定的 `SOURCE_DIR` 與 `STAGING_DIR` 會一併聯動至前端 [用戶文件夾] (`DOWNLOAD_DIR` 仍保留在 `<RIME_WORKSPACE>/pkg` 供跨前端共享):
+當未顯式指定 `TARGET_DIR` 且啓用了 `--frontend` / `RIME_FRONTEND` (或配置檔中的 `frontend`) 時, 系統進入 **[就地部署]** 模式, 與現有桌面輸入法前端自身的部署流程與手寫補丁 (`*.custom.yaml`) 無縫兼容:
+- 未顯式指定的 `SOURCE_DIR` 與 `STAGING_DIR` 一併聯動至前端 [用戶文件夾] (`DOWNLOAD_DIR` 仍保留在 `<RIME_WORKSPACE>/pkg` 供跨前端共享).
 - `rime install --frontend <name>` 直接將配方源碼 (排除 `*.custom.yaml`) 與運行時資源 (`opencc/`, `lua/`, `rime.lua`, `*.gram`) 裝入前端 [用戶文件夾], 安裝後由前端觸發重新部署即可生效.
 - 當 `STAGING_DIR` 與 `TARGET_DIR` 指向同一目錄時, `rime deploy` 自動安全退讓並提示在前端觸發重新部署.
-- 若需離線四場地完全隔離構建 (如移動端或 CI 打包), 不指定 `--frontend` 或顯式指定 `--target-dir` / `--source-dir` / `--staging-dir` 即可.
+- 若需 [離線部署] (四場地完全隔離構建, 如移動端或 CI 打包), 不指定 `--frontend` 或顯式指定 `--target-dir` / `--source-dir` / `--staging-dir` 即可.
 
 支持自動探測 (`--frontend auto`) 或顯式指定 6 種本地輸入法前端:
 - `squirrel`: macOS 鼠須管 (`~/Library/Rime`)
@@ -238,6 +239,7 @@ sequenceDiagram
 
 - **本地 Git 倉庫防呆**: 同步 `pkg/` 下的本地 Git 倉庫時, 絕不靜默覆蓋用家未提交修改, 同名未追蹤文件或分叉的本地提交; 先校驗工作區狀態並以 `CheckoutBuilder::safe()` 安全檢出, 再更新分支引用與 `HEAD`.
 - **本地目錄只讀安全**: 直接從本地目錄 (`.`, `./my-rime`) 安裝配方時, 絕不執行任何 Git 切分支或重置操作.
+- **已安裝文件指紋防呆 (`installed.toml`)**: 在 `<RIME_WORKSPACE>/installed.toml` 記錄由 `rime install` 寫入文件的 SHA-256 指紋; 覆寫目標目錄文件前會校驗磁盤指紋, 拒絕靜默覆蓋未受管或已被用家手工修改的文件 (特別保護 [就地部署] 下前端用戶目錄中的既有配置; 確認覆寫時需顯式傳入 `-f/--force`).
 - **路徑穿越防護**: 子配方路徑嚴格拒絕開頭/結尾 `/`, 空路徑段 `//`, `.`, `..`, 反斜槓 `\` 與額外冒號; 對舊式冒號行內傳參 (如 `emoji:customize:schema=luna_pinyin`) 主動提示改用空格寫法.
 - **參數與依賴圖防護**: 參數出現在配方前, 重複賦值, 缺少必填項或傳入未知參數均即時報錯; 展開依賴時進行調用棧循環檢測, 並按 `(安裝源, 安裝規則)` 自動去重.
 
