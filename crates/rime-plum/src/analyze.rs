@@ -66,7 +66,9 @@ impl 資產標識 {
     /// 用於命名約定猜測的核心名稱
     fn 約定比較名(&self) -> &str {
         match self {
-            Self::方案(s) | Self::韻書(s) | Self::配置(s) | Self::語言模型(s) => s.as_str(),
+            Self::方案(s) | Self::韻書(s) | Self::配置(s) | Self::語言模型(s) => {
+                s.as_str()
+            }
             Self::預設詞彙表 => "essay",
             Self::OpenCC配置(file) => file.strip_suffix(".json").unwrap_or(file.as_str()),
         }
@@ -225,7 +227,9 @@ pub fn 格式化未決依賴摘要(項: &外部依賴項) -> String {
         format!(" [引用自: {}]", 項.來源列表.join(", "))
     };
     match &項.解析狀態 {
-        依賴解析狀態::唯一命中(配方) => format!("{} -> {}{}", 項.資產.中文說明(), 配方, 出處),
+        依賴解析狀態::唯一命中(配方) => {
+            format!("{} -> {}{}", 項.資產.中文說明(), 配方, 出處)
+        }
         依賴解析狀態::重名歧義(候選) => format!(
             "{} 在名錄中存在重名提供者 ({}){}",
             項.資產.中文說明(),
@@ -325,30 +329,29 @@ impl 名錄資產索引 {
             };
 
             // 若該名錄條目對應的倉庫已在本地 pkg/ 緩存, 優先以本地真實文件掃描結果刷新其資產表
-            let 本地掃描資產: Option<BTreeSet<資產標識>> = 下載場地
-                .and_then(|pkg_dir| {
-                    let 源 = 條目.source.as_deref()?;
-                    let 名片: 配方名片 = 源.parse().ok()?;
-                    let 本地目錄 = 配方包 {
-                        配方: 名片,
-                        倉庫域名: None,
+            let 本地掃描資產: Option<BTreeSet<資產標識>> = 下載場地.and_then(|pkg_dir| {
+                let 源 = 條目.source.as_deref()?;
+                let 名片: 配方名片 = 源.parse().ok()?;
+                let 本地目錄 = 配方包 {
+                    配方: 名片,
+                    倉庫域名: None,
+                }
+                .本地路徑(pkg_dir);
+                if !本地目錄.is_dir() {
+                    return None;
+                }
+                match 掃描目錄資產(&本地目錄) {
+                    Ok(掃描) => Some(掃描.自有資產),
+                    Err(e) => {
+                        log::debug!(
+                            "掃描本地緩存名錄倉庫 {} 失敗, 回退靜態 provides: {}",
+                            本地目錄.display(),
+                            e
+                        );
+                        None
                     }
-                    .本地路徑(pkg_dir);
-                    if !本地目錄.is_dir() {
-                        return None;
-                    }
-                    match 掃描目錄資產(&本地目錄) {
-                        Ok(掃描) => Some(掃描.自有資產),
-                        Err(e) => {
-                            log::debug!(
-                                "掃描本地緩存名錄倉庫 {} 失敗, 回退靜態 provides: {}",
-                                本地目錄.display(),
-                                e
-                            );
-                            None
-                        }
-                    }
-                });
+                }
+            });
 
             if let Some(實時資產集) = 本地掃描資產 {
                 for 資產 in 實時資產集 {
@@ -385,12 +388,12 @@ impl 名錄資產索引 {
                 if !含必填參數 {
                     let 倉庫名 = 提取倉庫名(源).map(|repo| {
                         let 小寫 = 規範化名稱(&repo);
-                        小寫.strip_prefix("rime-")
+                        小寫
+                            .strip_prefix("rime-")
                             .map(ToString::to_string)
                             .unwrap_or(小寫)
                     });
-                    索引.約定候選集
-                        .push((調用引用, 規範化名稱(標識), 倉庫名));
+                    索引.約定候選集.push((調用引用, 規範化名稱(標識), 倉庫名));
                 }
             }
         }
@@ -462,9 +465,7 @@ fn 是內置opencc配置(文件名: &str) -> bool {
 }
 
 fn 記錄引用(
-    引用表: &mut BTreeMap<資產標識, Vec<String>>,
-    資產: 資產標識,
-    來源證據: String,
+    引用表: &mut BTreeMap<資產標識, Vec<String>>, 資產: 資產標識, 來源證據: String
 ) {
     let 列表 = 引用表.entry(資產).or_default();
     if !列表.contains(&來源證據) {
@@ -473,9 +474,11 @@ fn 記錄引用(
 }
 
 /// 解析 `__include` / `__patch` 字符串中的跨文件配置引用 (如 `default:/...`, `luna_pinyin.schema:/...`)
+/// - 跳過以 `?` 結尾的可選引用 (Rime 語法: 目標不存在時靜默忽略, 不屬硬依賴)
+/// - 跳過 `*.custom` 用家個人補丁文件引用 (非外部配方包提供)
 fn 解析跨文件引用(值: &str) -> Option<資產標識> {
     let 文本 = 值.trim();
-    if 文本.is_empty() || 文本.starts_with(':') {
+    if 文本.is_empty() || 文本.starts_with(':') || 文本.ends_with('?') {
         return None;
     }
     let (前綴, 剩餘) = 文本.split_once(':')?;
@@ -484,7 +487,11 @@ fn 解析跨文件引用(值: &str) -> Option<資產標識> {
         return None;
     }
     let 配置名 = 前綴.trim();
-    if 配置名.is_empty() || 配置名.contains('/') || 配置名.contains('\\') {
+    if 配置名.is_empty()
+        || 配置名.contains('/')
+        || 配置名.contains('\\')
+        || 配置名.ends_with(".custom")
+    {
         return None;
     }
     if let Some(方案名) = 配置名.strip_suffix(".schema") {
@@ -518,7 +525,11 @@ fn 遞歸掃描yaml通用引用(
                             for 項 in 項列 {
                                 if let Some(s) = 項.as_str() {
                                     if let Some(資產) = 解析跨文件引用(s) {
-                                        記錄引用(引用表, 資產, format!("{文件名} ({紐名}: {s})"));
+                                        記錄引用(
+                                            引用表,
+                                            資產,
+                                            format!("{文件名} ({紐名}: {s})"),
+                                        );
                                     }
                                 } else {
                                     遞歸掃描yaml通用引用(項, 文件名, 引用表);
@@ -613,7 +624,8 @@ fn 掃描方案文件(
                     .and_then(Yaml::as_vec)
                 {
                     for 項 in 依賴列 {
-                        if let Some(dep_id) = 項.as_str().map(str::trim).filter(|s| !s.is_empty()) {
+                        if let Some(dep_id) = 項.as_str().map(str::trim).filter(|s| !s.is_empty())
+                        {
                             記錄引用(
                                 引用表,
                                 資產標識::方案(dep_id.to_string()),
@@ -873,7 +885,9 @@ pub fn 掃描目錄資產(目錄: &Path) -> anyhow::Result<目錄掃描結果> {
 }
 
 /// 掃描目標目錄並結合生效名錄解析外部依賴
-pub fn 分析目錄依賴(目錄: &Path, 名錄: &配方名錄) -> anyhow::Result<依賴分析報告> {
+pub fn 分析目錄依賴(
+    目錄: &Path, 名錄: &配方名錄
+) -> anyhow::Result<依賴分析報告> {
     按已提供資產分析目錄依賴(目錄, 名錄, &BTreeSet::new())
 }
 
@@ -982,21 +996,21 @@ emoji_suggestion:
         assert_eq!(報告.探測方案, vec!["my_sp"]);
         assert_eq!(報告.探測韻書, vec!["my_sp"]);
         // 自帶 my_sp 與 OpenCC 內置 s2t.json 均不應被當作外部缺失依賴
-        assert!(
-            !報告
-                .外部依賴
-                .iter()
-                .any(|x| x.資產 == 資產標識::韻書("my_sp".into()))
-        );
-        assert!(
-            !報告
-                .外部依賴
-                .iter()
-                .any(|x| x.資產 == 資產標識::OpenCC配置("s2t.json".into()))
-        );
+        assert!(!報告
+            .外部依賴
+            .iter()
+            .any(|x| x.資產 == 資產標識::韻書("my_sp".into())));
+        assert!(!報告
+            .外部依賴
+            .iter()
+            .any(|x| x.資產 == 資產標識::OpenCC配置("s2t.json".into())));
 
         // 全部外部依賴應均爲唯一可信命中
-        assert!(報告.可自主解析(), "外部依賴應全部唯一命中: {:?}", 報告.外部依賴);
+        assert!(
+            報告.可自主解析(),
+            "外部依賴應全部唯一命中: {:?}",
+            報告.外部依賴
+        );
         let 命中配方 = 報告.唯一命中配方列表();
         assert!(命中配方.contains(&"prelude".to_string()));
         assert!(命中配方.contains(&"essay".to_string()));
@@ -1041,7 +1055,8 @@ source = "acme/rime-foo-bar"
         assert_eq!(報告.需確認項列表().len(), 3);
 
         let 查找狀態 = |資產: 資產標識| {
-            報告.外部依賴
+            報告
+                .外部依賴
                 .iter()
                 .find(|x| x.資產 == 資產)
                 .map(|x| x.解析狀態.clone())
@@ -1100,5 +1115,28 @@ grammar:
         let 報告 = assert_ok!(分析目錄依賴(臨時.path(), &名錄));
         assert!(報告.可自主解析());
         assert_eq!(報告.唯一命中配方列表(), vec!["essay"]);
+    }
+
+    #[test]
+    fn 測試跳過可選引用與custom個人補丁引用() {
+        let 臨時 = tempfile::tempdir().unwrap();
+        fs::write(
+            臨時.path().join("combo_jyutping.schema.yaml"),
+            r#"
+schema:
+  schema_id: combo_jyutping
+__patch:
+  - combo_jyutping.custom:/patch?
+  - optional_extra:/patch?
+  - user_override.custom:/patch
+  - default:/key_binder
+"#,
+        )
+        .unwrap();
+
+        let 名錄 = 配方名錄::內置默認();
+        let 報告 = assert_ok!(分析目錄依賴(臨時.path(), &名錄));
+        assert!(報告.可自主解析());
+        assert_eq!(報告.唯一命中配方列表(), vec!["prelude"]);
     }
 }
