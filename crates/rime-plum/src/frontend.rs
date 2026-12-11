@@ -114,7 +114,10 @@ pub fn 探測全部前端() -> Vec<前端信息> {
 }
 
 /// 爲指定輸入法前端構造原生重新部署命令 (若該前端無通用外部 CLI 則返回 `None`)
-fn 構造前端部署命令(類型: 前端類型, env: &系統環境) -> Option<(PathBuf, Vec<&'static str>)> {
+fn 構造前端部署命令(
+    類型: 前端類型,
+    env: &系統環境,
+) -> Option<(PathBuf, Vec<&'static str>)> {
     match 類型 {
         前端類型::鼠須管 => {
             if env.squirrel_app_exists {
@@ -146,7 +149,10 @@ pub fn 觸發前端重新部署(類型: 前端類型) -> anyhow::Result<bool> {
                 log::info!("請在 Emacs 中執行 `M-x rime-deploy` 以使新配置生效");
             }
             _ => {
-                log::info!("請在輸入法前端 [{}] 菜單中點擊 [重新部署] 以使新配置生效", 類型);
+                log::info!(
+                    "請在輸入法前端 [{}] 菜單中點擊 [重新部署] 以使新配置生效",
+                    類型
+                );
             }
         }
         return Ok(false);
@@ -398,9 +404,7 @@ fn 按環境解析用戶目錄(
 }
 
 fn 按環境解析共享目錄(
-    類型: 前端類型,
-    平台: 目標平台,
-    env: &系統環境,
+    類型: 前端類型, 平台: 目標平台, env: &系統環境
 ) -> Option<PathBuf> {
     let 鼠須管共享 = || {
         if env.squirrel_app_exists {

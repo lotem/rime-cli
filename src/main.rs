@@ -7,10 +7,11 @@ use std::sync::Arc;
 use structopt::StructOpt;
 
 use rime_plum::{
-    frontend, 下載參數, 加入輸入方案列表, 在目標目錄選擇輸入方案, 安裝源, 展開家目錄,
-    展開處方計劃, 工作區配置, 工作場地, 按名錄與緩存創建配方模板, 按名錄執行配方計劃, 整理名錄條目,
-    測試輸入法固件, 處方執行選項, 製備輸入法固件, 解析安裝參數, 計劃動作, 設置引擎共享與構建參數,
-    載入工作區名錄, 部署輸入法固件, 配置補丁, 顯式場地標記, 默認工作區,
+    frontend, 下載參數, 加入輸入方案列表, 同步名錄選項, 同步配方名錄, 向名錄收錄配方,
+    在目標目錄選擇輸入方案, 安裝源, 展開家目錄, 展開處方計劃, 工作區配置, 工作場地,
+    按名錄執行配方計劃, 按名錄與緩存創建配方模板, 整理名錄條目, 測試輸入法固件, 處方執行選項,
+    製備輸入法固件, 解析安裝參數, 計劃動作, 設置引擎共享與構建參數, 載入工作區名錄, 部署輸入法固件,
+    配置補丁, 顯式場地標記, 默認工作區,
 };
 use ui::{交互選擇配方, 格式化名錄列表, 終端下載進度條, 終端依賴確認器};
 
@@ -194,6 +195,49 @@ struct 命令行參數 {
 }
 
 #[derive(Debug, StructOpt)]
+enum 名錄子命令 {
+    /// 掃描名錄中各倉庫並無損刷新 catalog.toml 的 provides (保留手寫註釋與排版)
+    Sync {
+        /// 跳過下載, 僅掃描本地緩存倉庫
+        #[structopt(long = "no-download")]
+        不下載: bool,
+        /// 僅預覽更新結果, 不寫回文件
+        #[structopt(long = "dry-run")]
+        白跑: bool,
+        /// 僅檢查 catalog.toml 是否過時 (有變動時返回非零退出碼, 供 CI 使用)
+        #[structopt(long = "check")]
+        僅檢查: bool,
+        /// 目標 catalog.toml 路徑 (默認當前目錄 catalog.toml)
+        #[structopt(default_value = "catalog.toml")]
+        path: PathBuf,
+        #[structopt(flatten)]
+        下載選項: 下載選項,
+    },
+    /// 向 catalog.toml 收錄新配方包 (自動掃描 provides, 推斷 dependencies 與方案名稱)
+    Add {
+        /// 要收錄的配方名片或本地目錄 (如 lotem/rime-combo-jyutping)
+        source: String,
+        /// 自定義名錄條目標識 (默認從倉庫名自動推導並去除 rime- 前綴)
+        #[structopt(long = "id")]
+        id: Option<String>,
+        /// 自定義中文顯示名稱 (默認嘗試從首個 *.schema.yaml 讀取)
+        #[structopt(long = "name")]
+        name: Option<String>,
+        /// 目標 catalog.toml 路徑 (默認當前目錄 catalog.toml)
+        #[structopt(short = "c", long = "catalog", default_value = "catalog.toml")]
+        catalog: PathBuf,
+        /// 跳過下載, 僅掃描本地緩存倉庫
+        #[structopt(long = "no-download")]
+        不下載: bool,
+        /// 僅預覽新增條目, 不寫回文件
+        #[structopt(long = "dry-run")]
+        白跑: bool,
+        #[structopt(flatten)]
+        下載選項: 下載選項,
+    },
+}
+
+#[derive(Debug, StructOpt)]
 enum 子命令 {
     /// 加入輸入方案列表
     Add {
@@ -202,6 +246,11 @@ enum 子命令 {
     },
     /// 構建輸入法固件
     Build,
+    /// 維護與同步配方名錄 (catalog.toml)
+    Catalog {
+        #[structopt(subcommand)]
+        子命令: 名錄子命令,
+    },
     /// 部署輸入法固件到目標位置
     Deploy,
     /// 下載配方包與其傳遞依賴 (無參數時自動讀取當前目錄 recipe.toml)
@@ -397,6 +446,129 @@ fn main() -> anyhow::Result<()> {
             設置引擎共享與構建參數(場地.有效共享場地(), &場地.源碼場地, &場地.整備場地)?;
             製備輸入法固件()?;
         }
+        子命令::Catalog { 子命令 } => match 子命令 {
+            名錄子命令::Sync {
+                不下載,
+                白跑,
+                僅檢查,
+                path,
+                下載選項,
+            } => {
+                let 選項 = 同步名錄選項 {
+                    不下載,
+                    白跑,
+                    僅檢查,
+                    下載參數: 下載選項.轉爲下載參數(參數.靜默),
+                };
+                let 結果 = 同步配方名錄(&path, &場地.下載場地, &選項)?;
+                if !結果.跳過條目.is_empty() {
+                    log::warn!(
+                        "已跳過 {} 條尚未緩存的條目: {}",
+                        結果.跳過條目.len(),
+                        結果.跳過條目.join(", ")
+                    );
+                }
+                if 僅檢查 {
+                    if 結果.有變更 {
+                        anyhow::bail!(
+                            "配方名錄 {} 的 provides 已過時 (需更新 {} 條: {})",
+                            path.display(),
+                            結果.已變更條目.len(),
+                            結果.已變更條目.join(", ")
+                        );
+                    }
+                    log::info!(
+                        "配方名錄 {} 已是最新 (共檢查 {} 條)",
+                        path.display(),
+                        結果.已掃描條目數
+                    );
+                } else if 白跑 {
+                    if 結果.有變更 {
+                        log::info!(
+                            "白跑預覽: 以下 {} 條 provides 有更新: {}",
+                            結果.已變更條目.len(),
+                            結果.已變更條目.join(", ")
+                        );
+                        print!("{}", 結果.更新後原文);
+                    } else {
+                        log::info!(
+                            "白跑預覽: 配方名錄 {} 無需變更 (共掃描 {} 條)",
+                            path.display(),
+                            結果.已掃描條目數
+                        );
+                    }
+                } else if 結果.有變更 {
+                    log::info!(
+                        "已更新配方名錄 {} (刷新 {} 條: {})",
+                        path.display(),
+                        結果.已變更條目.len(),
+                        結果.已變更條目.join(", ")
+                    );
+                } else {
+                    log::info!(
+                        "配方名錄 {} 已是最新, 未動任何條目 (共掃描 {} 條)",
+                        path.display(),
+                        結果.已掃描條目數
+                    );
+                }
+            }
+            名錄子命令::Add {
+                source,
+                id,
+                name,
+                catalog,
+                不下載,
+                白跑,
+                下載選項,
+            } => {
+                let 選項 = 同步名錄選項 {
+                    不下載,
+                    白跑,
+                    僅檢查: false,
+                    下載參數: 下載選項.轉爲下載參數(參數.靜默),
+                };
+                let 結果 = 向名錄收錄配方(
+                    &catalog,
+                    &source,
+                    id.as_deref(),
+                    name.as_deref(),
+                    &場地.下載場地,
+                    &選項,
+                )?;
+                if 白跑 {
+                    log::info!(
+                        "白跑預覽: 擬收錄 [{}] ({}, 依賴: {}, 資產: {} 項)",
+                        結果.標識,
+                        結果.來源,
+                        if 結果.依賴列表.is_empty() {
+                            "無".to_string()
+                        } else {
+                            結果.依賴列表.join(", ")
+                        },
+                        結果.提供資產.len()
+                    );
+                    print!("{}", 結果.更新後原文);
+                } else {
+                    log::info!(
+                        "已收錄配方 [{}] 至 {} (來源: {}, 依賴: {}, 資產: {} 項)",
+                        結果.標識,
+                        catalog.display(),
+                        結果.來源,
+                        if 結果.依賴列表.is_empty() {
+                            "無".to_string()
+                        } else {
+                            結果.依賴列表.join(", ")
+                        },
+                        結果.提供資產.len()
+                    );
+                }
+                if !結果.未決依賴.is_empty() {
+                    for 項 in &結果.未決依賴 {
+                        log::warn!("未決外部依賴 (請按需補入 dependencies): {}", 項);
+                    }
+                }
+            }
+        },
         子命令::Deploy => {
             let (場地, 命中前端) = 場地.套用前端場地(源碼已顯式, 整備已顯式)?;
             let (目標場地, _) = 場地.解析部署目標()?;
@@ -566,7 +738,11 @@ fn main() -> anyhow::Result<()> {
             let (目標場地, _) = 場地.解析部署目標()?;
             let 就地模式 = 命中前端.is_some() && 場地.是就地部署(&目標場地);
             if 構建 || (部署 && !就地模式) {
-                設置引擎共享與構建參數(場地.有效共享場地(), &場地.源碼場地, &場地.整備場地)?;
+                設置引擎共享與構建參數(
+                    場地.有效共享場地(),
+                    &場地.源碼場地,
+                    &場地.整備場地,
+                )?;
                 製備輸入法固件()?;
             }
             if 部署 {
@@ -603,12 +779,8 @@ fn main() -> anyhow::Result<()> {
                 本地配方目錄: Some(當前目錄.clone()),
                 ..Default::default()
             };
-            let 名錄 = 載入工作區名錄(
-                &工作區配置,
-                Some(&場地.工作區),
-                &場地.下載場地,
-                &載入選項,
-            )?;
+            let 名錄 =
+                載入工作區名錄(&工作區配置, Some(&場地.工作區), &場地.下載場地, &載入選項)?;
             let 確認器 = 終端依賴確認器;
             let 確認回調 = if !參數.靜默 && std::io::stdin().is_terminal() {
                 Some(&確認器 as &dyn rime_plum::依賴確認回調)

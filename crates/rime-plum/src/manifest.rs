@@ -10,7 +10,7 @@ use std::io::Write;
 use std::path::{Path, PathBuf};
 
 use crate::analyze::{
-    依賴確認決定, 依賴確認回調, 待確認依賴請求, 按緩存與已提供資產分析目錄依賴, 格式化未決依賴摘要,
+    依賴確認回調, 依賴確認決定, 待確認依賴請求, 按緩存與已提供資產分析目錄依賴, 格式化未決依賴摘要,
 };
 use crate::{展開家目錄, 工作場地};
 
@@ -601,8 +601,16 @@ impl 配方名錄 {
     }
 
     /// 合併附加名錄, 同名配方條目由新名錄覆蓋
+    /// (若新條目未顯式聲明 `provides` 且與舊條目指向相同 `source`, 則保留舊條目的 `provides` 以免丟失資產索引)
     pub fn 合併(&mut self, 其他: 配方名錄) {
-        for (配方名, 條目) in 其他.recipes {
+        for (配方名, mut 條目) in 其他.recipes {
+            if 條目.provides.is_empty() {
+                if let Some(舊條目) = self.recipes.get(&配方名) {
+                    if 舊條目.source == 條目.source && !舊條目.provides.is_empty() {
+                        條目.provides = 舊條目.provides.clone();
+                    }
+                }
+            }
             self.recipes.insert(配方名, 條目);
         }
     }
@@ -827,9 +835,8 @@ fn 生成方案倉庫模板(
     未決依賴: &[String],
 ) -> String {
     let 標識字面量 = toml字符串字面量(配方標識);
-    let mut 頭註釋 = String::from(
-        "# Rime 方案倉庫配方 (由 `rime new` 掃描目錄內 YAML 資產並分析依賴生成)\n",
-    );
+    let mut 頭註釋 =
+        String::from("# Rime 方案倉庫配方 (由 `rime new` 掃描目錄內 YAML 資產並分析依賴生成)\n");
     if !探測方案.is_empty() {
         頭註釋.push_str(&format!("# 探測到的輸入方案: {}\n", 探測方案.join(", ")));
     }
@@ -855,7 +862,8 @@ fn 生成方案倉庫模板(
     let 未決註釋 = if 未決依賴.is_empty() {
         String::new()
     } else {
-        let mut 註釋 = String::from("# TODO: 以下外部依賴尚未確定來源, 請核實後補入 dependencies:\n");
+        let mut 註釋 =
+            String::from("# TODO: 以下外部依賴尚未確定來源, 請核實後補入 dependencies:\n");
         for 條 in 未決依賴 {
             註釋.push_str(&format!("#   - {條}\n"));
         }
@@ -978,7 +986,8 @@ pub fn 按名錄與緩存創建配方模板(
         .filter(|s| !s.is_empty())
         .unwrap_or("my-rime");
 
-    let 報告 = 按緩存與已提供資產分析目錄依賴(&目標目錄, 名錄, 下載場地, &BTreeSet::new())?;
+    let 報告 =
+        按緩存與已提供資產分析目錄依賴(&目標目錄, 名錄, 下載場地, &BTreeSet::new())?;
     let 是方案倉庫 = !報告.探測方案.is_empty() || !報告.探測韻書.is_empty();
 
     let mut 推斷依賴 = Vec::new();
@@ -1607,9 +1616,13 @@ source = "lotem/rime-my-pkg"
     fn 測試按名錄創建配方模板_掃描依賴與回調確認與todo寫入() {
         struct 測試確認器;
         impl 依賴確認回調 for 測試確認器 {
-            fn 確認依賴(&self, 請求: &待確認依賴請求) -> anyhow::Result<依賴確認決定> {
+            fn 確認依賴(
+                &self, 請求: &待確認依賴請求
+            ) -> anyhow::Result<依賴確認決定> {
                 if 請求.資產.to_string() == "dict:custom_ext" {
-                    Ok(依賴確認決定::選用配方("alice/rime-custom-ext".into()))
+                    Ok(依賴確認決定::選用配方(
+                        "alice/rime-custom-ext".into(),
+                    ))
                 } else {
                     Ok(依賴確認決定::跳過)
                 }
@@ -1667,7 +1680,10 @@ translator:
             .recipe
             .dependencies
             .contains(&配方依賴::from("alice/rime-custom-ext")));
-        assert!(說明.recipe.dependencies.contains(&配方依賴::from("prelude")));
+        assert!(說明
+            .recipe
+            .dependencies
+            .contains(&配方依賴::from("prelude")));
     }
 
     #[test]

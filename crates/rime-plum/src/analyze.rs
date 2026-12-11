@@ -786,6 +786,47 @@ fn 掃描普通配置文件(
     }
 }
 
+/// 嘗試從目錄內首個 `*.schema.yaml` 讀取 `schema.name` 作爲默認顯示名稱
+pub fn 探測目錄方案名稱(目錄: &Path) -> Option<String> {
+    if !目錄.is_dir() {
+        return None;
+    }
+    let mut 方案文件列: Vec<std::path::PathBuf> = fs::read_dir(目錄)
+        .ok()?
+        .flatten()
+        .map(|e| e.path())
+        .filter(|p| {
+            p.is_file()
+                && p.file_name()
+                    .and_then(|s| s.to_str())
+                    .is_some_and(|n| n.ends_with(".schema.yaml") && !n.starts_with('.'))
+        })
+        .collect();
+    方案文件列.sort();
+    for 路徑 in 方案文件列 {
+        let Ok(原文) = fs::read_to_string(&路徑) else {
+            continue;
+        };
+        let Ok(文檔列) = YamlLoader::load_from_str(&原文) else {
+            continue;
+        };
+        for 文檔 in &文檔列 {
+            if let Some(名稱) = 文檔
+                .as_hash()
+                .and_then(|m| m.get(&Yaml::String("schema".to_string())))
+                .and_then(Yaml::as_hash)
+                .and_then(|s| s.get(&Yaml::String("name".to_string())))
+                .and_then(Yaml::as_str)
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+            {
+                return Some(名稱.to_string());
+            }
+        }
+    }
+    None
+}
+
 /// 掃描指定配方包目錄下的全部 YAML 與運行時資產, 提取自有資產與外部缺失引用
 pub fn 掃描目錄資產(目錄: &Path) -> anyhow::Result<目錄掃描結果> {
     if !目錄.is_dir() {
@@ -820,7 +861,7 @@ pub fn 掃描目錄資產(目錄: &Path) -> anyhow::Result<目錄掃描結果> {
                 if let Ok(子項列) = fs::read_dir(路徑) {
                     for 子項 in 子項列.flatten() {
                         if let Ok(子名) = 子項.file_name().into_string() {
-                            if !子名.starts_with('.') {
+                            if !子名.starts_with('.') && 子名.ends_with(".json") {
                                 自有資產.insert(資產標識::OpenCC配置(子名));
                             }
                         }

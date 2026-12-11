@@ -42,8 +42,7 @@ impl 安裝指紋表 {
             fs::create_dir_all(父目錄)?;
         }
         let 文本 = toml::to_string_pretty(self).context("序列化安裝指紋表失敗")?;
-        fs::write(路徑, 文本)
-            .with_context(|| format!("無法寫入安裝指紋表: {}", 路徑.display()))?;
+        fs::write(路徑, 文本).with_context(|| format!("無法寫入安裝指紋表: {}", 路徑.display()))?;
         Ok(())
     }
 
@@ -687,7 +686,13 @@ mod tests {
                 指紋表: &mut 指紋表,
                 強制覆寫: true,
             };
-            assert_ok!(從目錄安全安裝配方(&倉庫, &目標, &目標, None, Some(&mut 保護)));
+            assert_ok!(從目錄安全安裝配方(
+                &倉庫,
+                &目標,
+                &目標,
+                None,
+                Some(&mut 保護)
+            ));
         }
         assert_ok!(指紋表.保存至文件(&指紋路徑));
         assert_eq!(
@@ -703,7 +708,13 @@ mod tests {
                 指紋表: &mut 指紋表,
                 強制覆寫: false,
             };
-            assert_ok!(從目錄安全安裝配方(&倉庫, &目標, &目標, None, Some(&mut 保護)));
+            assert_ok!(從目錄安全安裝配方(
+                &倉庫,
+                &目標,
+                &目標,
+                None,
+                Some(&mut 保護)
+            ));
         }
         assert_eq!(
             fs::read_to_string(目標.join("luna_pinyin.schema.yaml")).unwrap(),

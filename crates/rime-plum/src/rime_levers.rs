@@ -630,7 +630,11 @@ sort: by_weight
         )
         .unwrap();
 
-        assert_ok!(設置引擎共享與構建參數(&共享目錄, &用戶目錄, &整備目錄));
+        assert_ok!(設置引擎共享與構建參數(
+            &共享目錄,
+            &用戶目錄,
+            &整備目錄
+        ));
         assert_ok!(製備輸入法固件());
 
         let 編譯結果 = assert_ok!(read_to_string(整備目錄.join("build/default.yaml")));

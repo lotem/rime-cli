@@ -221,6 +221,7 @@ sequenceDiagram
 | 子命令 | 輸入場地 | 輸出場地 | `librime` `RimeTraits` 映射 | 職責說明 |
 | :--- | :--- | :--- | :--- | :--- |
 | `rime new [name]` | 目標目錄現有 YAML 與生效名錄 | `<目錄>/recipe.toml` | *(不調用 `librime`)* | 智能腳手架: 掃描目錄內 YAML 資產並分析依賴, 自動填入名錄唯一命中依賴並交互確認未決項 (無方案/韻書時生成個人配置模板), 既有文件絕不覆蓋. |
+| `rime catalog sync / add` | 遠端或 `DOWNLOAD_DIR` 倉庫與 `catalog.toml` | `catalog.toml` (無損編輯) | *(不調用 `librime`)* | 維護配方名錄: `sync` 掃描倉庫無損刷新 `provides` (支持 `--dry-run` / `--check` 供 CI 校驗); `add` 收錄新包並自動推導標識, 中文名, `dependencies` 與 `provides`, 全程保留手寫註釋. |
 | `rime list [-l] [keywords...]` | 生效名錄 | *(標準輸出)* | *(不調用 `librime`)* | 只讀列出當前生效名錄 (保留 TOML 原序; 帶參數時按命令行順序展開). |
 | `rime env [vars...]` | 工作區與系統環境 | *(標準輸出)* | *(不調用 `librime`)* | 查詢 `RIME_WORKSPACE`, 四場地路徑, `RIME_FRONTEND` 與已探測前端. |
 | `rime download [-s] [--ignore-unresolved] [recipes...]` | 遠端 Git 倉庫 | `DOWNLOAD_DIR/<方家>/<名字>` | *(不調用 `librime`)* | 下載目標配方及其傳遞依賴至 `pkg/` (未知包自動分析依賴), 支持 `-s/--select` 選單. |

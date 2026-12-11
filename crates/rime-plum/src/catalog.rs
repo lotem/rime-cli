@@ -1,7 +1,18 @@
-use anyhow::bail;
-use std::collections::{BTreeMap, HashSet};
+use anyhow::{bail, Context};
+use std::collections::{BTreeMap, BTreeSet, HashSet};
+use std::fs;
+use std::path::{Path, PathBuf};
+use toml_edit::{Array, DocumentMut, Item, Table, Value};
 
-use crate::manifest::{名錄配方項, 解析參數賦值, 配方依賴, 配方名錄};
+use crate::analyze::{
+    按緩存與已提供資產分析目錄依賴, 掃描目錄資產, 探測目錄方案名稱, 格式化未決依賴摘要,
+};
+use crate::download::{下載參數, 下載配方包, 檢出倉庫分支};
+use crate::manifest::{
+    名錄配方項, 是本地路徑引用, 解析參數賦值, 配方依賴, 配方名錄
+};
+use crate::package::配方包;
+use crate::recipe::配方名片;
 
 /// 名錄候選項的分組分類 (按展示先後排序)
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
@@ -353,6 +364,358 @@ pub fn 整理名錄條目(
     Ok(結果)
 }
 
+/// 同步或收錄 `catalog.toml` 時的選項
+#[derive(Debug, Clone, Default)]
+pub struct 同步名錄選項 {
+    pub 不下載: bool,
+    pub 白跑: bool,
+    pub 僅檢查: bool,
+    pub 下載參數: 下載參數,
+}
+
+/// `同步配方名錄` 的執行結果
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct 名錄同步結果 {
+    pub 已掃描條目數: usize,
+    pub 已變更條目: Vec<String>,
+    pub 跳過條目: Vec<String>,
+    pub 有變更: bool,
+    pub 更新後原文: String,
+}
+
+/// `向名錄收錄配方` 的執行結果
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct 收錄配方結果 {
+    pub 標識: String,
+    pub 來源: String,
+    pub 顯示名稱: Option<String>,
+    pub 依賴列表: Vec<String>,
+    pub 提供資產: Vec<String>,
+    pub 未決依賴: Vec<String>,
+    pub 更新後原文: String,
+}
+
+fn 構造美觀字符串數組(元素列: &[String]) -> Array {
+    let mut arr = Array::new();
+    if 元素列.len() <= 1 {
+        for 項 in 元素列 {
+            arr.push(項.as_str());
+        }
+        return arr;
+    }
+    for 項 in 元素列 {
+        let mut val = Value::from(項.as_str());
+        val.decor_mut().set_prefix("\n  ");
+        arr.push_formatted(val);
+    }
+    arr.set_trailing(",\n");
+    arr.set_trailing_comma(false);
+    arr
+}
+
+fn 準備倉庫目錄用於名錄掃描(
+    源文本: &str,
+    基準目錄: Option<&Path>,
+    下載場地: &Path,
+    選項: &同步名錄選項,
+    已同步倉庫: &mut HashSet<(String, String)>,
+) -> anyhow::Result<Option<PathBuf>> {
+    let 源 = 源文本.trim();
+    if 源.is_empty() {
+        return Ok(None);
+    }
+    if 是本地路徑引用(源) {
+        let 展開 = crate::展開家目錄(Path::new(源));
+        let 完整 = if 展開.is_relative() {
+            match 基準目錄 {
+                Some(基準) => 基準.join(&展開),
+                None => 展開,
+            }
+        } else {
+            展開
+        };
+        return Ok(if 完整.is_dir() { Some(完整) } else { None });
+    }
+
+    let 名片: 配方名片 = 源
+        .parse()
+        .with_context(|| format!("無效的配方名片: {}", 源))?;
+    let 倉庫紐 = (名片.方家.clone(), 名片.名字.clone());
+    if !選項.不下載 && !已同步倉庫.contains(&倉庫紐) {
+        下載配方包(std::slice::from_ref(&名片), 下載場地, &選項.下載參數)?;
+        已同步倉庫.insert(倉庫紐);
+    }
+    let 包 = 配方包 {
+        配方: 名片,
+        倉庫域名: 選項.下載參數.倉庫域名(),
+    };
+    let 本地倉庫 = 包.本地路徑(下載場地);
+    if !本地倉庫.is_dir() {
+        return Ok(None);
+    }
+    if !選項.不下載 {
+        檢出倉庫分支(&本地倉庫, 包.倉庫分支())?;
+    }
+    Ok(Some(本地倉庫))
+}
+
+fn 讀取條目現有provides(表: &Table) -> Vec<String> {
+    表.get("provides")
+        .and_then(Item::as_array)
+        .map(|arr| {
+            arr.iter()
+                .filter_map(Value::as_str)
+                .map(ToString::to_string)
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
+/// 無損刷新既有 `catalog.toml` 中各含 `source` 條目的 `provides` 資產列表:
+/// - 使用 `toml_edit` 原地編輯, 完整保留文件中的所有手寫註釋, 空行與排版順序;
+/// - 僅在 `provides` 內容實際發生變動時才改寫對應條目;
+/// - 若 `白跑` 或 `僅檢查` 爲 true, 絕不改動磁盤文件.
+pub fn 同步配方名錄(
+    名錄路徑: &Path,
+    下載場地: &Path,
+    選項: &同步名錄選項,
+) -> anyhow::Result<名錄同步結果> {
+    let 原文 = fs::read_to_string(名錄路徑)
+        .with_context(|| format!("無法讀取配方名錄文件: {}", 名錄路徑.display()))?;
+    // 先以嚴格結構體校驗語法有效性
+    let 名錄 = 配方名錄::從文本解析(&原文)
+        .with_context(|| format!("解析配方名錄文件失敗: {}", 名錄路徑.display()))?;
+    let mut 文檔: DocumentMut = 原文
+        .parse()
+        .with_context(|| format!("解析 TOML 文檔樹失敗: {}", 名錄路徑.display()))?;
+
+    let 基準目錄 = 名錄路徑.parent();
+    let mut 已同步倉庫 = HashSet::new();
+    let mut 已掃描條目數 = 0usize;
+    let mut 已變更條目 = Vec::new();
+    let mut 跳過條目 = Vec::new();
+
+    for (標識, 條目) in &名錄.recipes {
+        let Some(ref 源文本) = 條目.source else {
+            continue;
+        };
+        let 倉庫目錄 = match 準備倉庫目錄用於名錄掃描(
+            源文本,
+            基準目錄,
+            下載場地,
+            選項,
+            &mut 已同步倉庫,
+        )? {
+            Some(dir) => dir,
+            None => {
+                log::warn!(
+                    "名錄條目 [{}] ({}) 本地尚無緩存倉庫, 已跳過掃描",
+                    標識,
+                    源文本
+                );
+                跳過條目.push(標識.clone());
+                continue;
+            }
+        };
+
+        let 掃描 = 掃描目錄資產(&倉庫目錄)?;
+        已掃描條目數 += 1;
+        let 最新provides: Vec<String> = 掃描.自有資產.iter().map(ToString::to_string).collect();
+
+        let Some(條目表) = 文檔
+            .get_mut("recipes")
+            .and_then(Item::as_table_like_mut)
+            .and_then(|t| t.get_mut(標識))
+            .and_then(Item::as_table_mut)
+        else {
+            continue;
+        };
+
+        let 舊provides = 讀取條目現有provides(條目表);
+        if 舊provides == 最新provides {
+            continue;
+        }
+
+        if 最新provides.is_empty() {
+            條目表.remove("provides");
+        } else {
+            條目表.insert(
+                "provides",
+                Item::Value(Value::Array(構造美觀字符串數組(&最新provides))),
+            );
+        }
+        已變更條目.push(標識.clone());
+    }
+
+    let 有變更 = !已變更條目.is_empty();
+    let 更新後原文 = 文檔.to_string();
+
+    if 有變更 && !選項.白跑 && !選項.僅檢查 {
+        fs::write(名錄路徑, &更新後原文)
+            .with_context(|| format!("寫回配方名錄文件失敗: {}", 名錄路徑.display()))?;
+    }
+
+    Ok(名錄同步結果 {
+        已掃描條目數,
+        已變更條目,
+        跳過條目,
+        有變更,
+        更新後原文,
+    })
+}
+
+fn 推導默認配方標識(倉庫來源: &str) -> anyhow::Result<String> {
+    let 文本 = 倉庫來源.trim();
+    if 是本地路徑引用(文本) {
+        let 名 = Path::new(文本)
+            .file_name()
+            .and_then(|s| s.to_str())
+            .filter(|s| !s.is_empty())
+            .unwrap_or("local-recipe");
+        return Ok(名
+            .to_ascii_lowercase()
+            .strip_prefix("rime-")
+            .unwrap_or(&名.to_ascii_lowercase())
+            .to_string());
+    }
+    let 名片: 配方名片 = 文本.parse()?;
+    let 小寫 = 名片.名字.to_ascii_lowercase();
+    let 去前綴 = 小寫.strip_prefix("rime-").unwrap_or(&小寫);
+    if 去前綴.is_empty() {
+        Ok(小寫)
+    } else {
+        Ok(去前綴.to_string())
+    }
+}
+
+/// 向指定 `catalog.toml` 收錄新配方包 (自動掃描其 `provides`, 結合名錄推斷 `dependencies`,
+/// 嘗試讀取首個方案的中文名, 並使用 `toml_edit` 無損追加條目以保留原有註釋)
+pub fn 向名錄收錄配方(
+    名錄路徑: &Path,
+    倉庫來源: &str,
+    自定標識: Option<&str>,
+    自定名稱: Option<&str>,
+    下載場地: &Path,
+    選項: &同步名錄選項,
+) -> anyhow::Result<收錄配方結果> {
+    let 來源文本 = 倉庫來源.trim();
+    if 來源文本.is_empty() {
+        bail!("配方來源不能爲空");
+    }
+
+    let (mut 文檔, 既有目標名錄) = if 名錄路徑.is_file() {
+        let 原文 = fs::read_to_string(名錄路徑)
+            .with_context(|| format!("無法讀取配方名錄文件: {}", 名錄路徑.display()))?;
+        let 名錄 = 配方名錄::從文本解析(&原文)
+            .with_context(|| format!("解析配方名錄文件失敗: {}", 名錄路徑.display()))?;
+        let doc: DocumentMut = 原文
+            .parse()
+            .with_context(|| format!("解析 TOML 文檔樹失敗: {}", 名錄路徑.display()))?;
+        (doc, 名錄)
+    } else {
+        let 初始原文 = "# Rime 配方名錄 (由 `rime catalog add` 創建)\n";
+        let doc: DocumentMut = 初始原文.parse().expect("初始 TOML 有效");
+        (doc, 配方名錄::default())
+    };
+
+    let 標識 = match 自定標識.map(str::trim).filter(|s| !s.is_empty()) {
+        Some(id) => id.to_string(),
+        None => 推導默認配方標識(來源文本)?,
+    };
+    if 既有目標名錄.recipes.contains_key(&標識) {
+        bail!(
+            "名錄 {} 中已存在條目 [{}] (若要刷新其 provides 請使用 `rime catalog sync`, 或通過 --id 指定其他標識)",
+            名錄路徑.display(),
+            標識
+        );
+    }
+
+    let 基準目錄 = 名錄路徑.parent();
+    let mut 已同步倉庫 = HashSet::new();
+    let 倉庫目錄 =
+        準備倉庫目錄用於名錄掃描(來源文本, 基準目錄, 下載場地, 選項, &mut 已同步倉庫)?.ok_or_else(
+            || {
+                anyhow::anyhow!(
+                    "找不到配方包本地倉庫 [{}] (請移除 --no-download 或先執行下載)",
+                    來源文本
+                )
+            },
+        )?;
+
+    // 結合內置默認名錄 + 目標 catalog.toml + 本地 pkg/ 緩存進行依賴分析
+    let mut 查詢名錄 = 配方名錄::內置默認();
+    查詢名錄.合併(既有目標名錄);
+    let 報告 = 按緩存與已提供資產分析目錄依賴(
+        &倉庫目錄,
+        &查詢名錄,
+        Some(下載場地),
+        &BTreeSet::new(),
+    )?;
+
+    let 顯示名稱 = 自定名稱
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(ToString::to_string)
+        .or_else(|| 探測目錄方案名稱(&倉庫目錄));
+    let 依賴列表 = 報告.唯一命中配方列表();
+    let 提供資產: Vec<String> = 報告.自有資產.iter().map(ToString::to_string).collect();
+    let 未決依賴: Vec<String> = 報告
+        .需確認項列表()
+        .into_iter()
+        .map(格式化未決依賴摘要)
+        .collect();
+
+    // 確保頂層 [recipes] 隱式父表存在
+    if !文檔.contains_key("recipes") {
+        let mut recipes_tbl = Table::new();
+        recipes_tbl.set_implicit(true);
+        文檔.insert("recipes", Item::Table(recipes_tbl));
+    }
+
+    let mut 新條目 = Table::new();
+    if let Some(ref 名稱) = 顯示名稱 {
+        新條目.insert("name", Item::Value(Value::from(名稱.as_str())));
+    }
+    新條目.insert("source", Item::Value(Value::from(來源文本)));
+    if !依賴列表.is_empty() {
+        新條目.insert(
+            "dependencies",
+            Item::Value(Value::Array(構造美觀字符串數組(&依賴列表))),
+        );
+    }
+    if !提供資產.is_empty() {
+        新條目.insert(
+            "provides",
+            Item::Value(Value::Array(構造美觀字符串數組(&提供資產))),
+        );
+    }
+
+    if let Some(recipes_tbl) = 文檔.get_mut("recipes").and_then(Item::as_table_like_mut) {
+        recipes_tbl.insert(&標識, Item::Table(新條目));
+    }
+
+    let 更新後原文 = 文檔.to_string();
+    if !選項.白跑 {
+        if let Some(父目錄) = 名錄路徑.parent() {
+            if !父目錄.as_os_str().is_empty() {
+                fs::create_dir_all(父目錄)?;
+            }
+        }
+        fs::write(名錄路徑, &更新後原文)
+            .with_context(|| format!("寫回配方名錄文件失敗: {}", 名錄路徑.display()))?;
+    }
+
+    Ok(收錄配方結果 {
+        標識,
+        來源: 來源文本.to_string(),
+        顯示名稱,
+        依賴列表,
+        提供資產,
+        未決依賴,
+        更新後原文,
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -512,6 +875,158 @@ alpha = { default = "ok" }
         assert_err!(整理名錄條目(
             &名錄,
             &["prelude".into(), "schema=luna_pinyin".into()]
+        ));
+    }
+
+    #[test]
+    fn 測試同步配方名錄_保留手寫註釋並刷新provides() {
+        let tmp = tempfile::tempdir().unwrap();
+        let 下載場地 = tmp.path().join("pkg");
+        let 倉庫目錄 = 下載場地.join("acme").join("rime-demo");
+        fs::create_dir_all(倉庫目錄.join("opencc")).unwrap();
+        fs::write(
+            倉庫目錄.join("demo.schema.yaml"),
+            "schema:\n  schema_id: demo\n  name: 示例方案\n",
+        )
+        .unwrap();
+        fs::write(倉庫目錄.join("demo.dict.yaml"), "---\nname: demo\n...\n").unwrap();
+        fs::write(倉庫目錄.join("opencc/demo.json"), "{}").unwrap();
+
+        let 名錄路徑 = tmp.path().join("catalog.toml");
+        let 原文 = r#"# 頂部手寫註釋必須保留
+
+[recipes.preset]
+# 元配方集不應被觸動
+name = "預設集合"
+dependencies = ["demo"]
+
+[recipes.demo]
+name = "示例方案" # 行內註釋保留
+source = "acme/rime-demo"
+provides = ["schema:old_demo"]
+"#;
+        fs::write(&名錄路徑, 原文).unwrap();
+
+        // 1. --check 模式應檢測到過時且不改寫文件
+        let 檢查結果 = assert_ok!(同步配方名錄(
+            &名錄路徑,
+            &下載場地,
+            &同步名錄選項 {
+                不下載: true,
+                白跑: false,
+                僅檢查: true,
+                ..Default::default()
+            }
+        ));
+        assert!(檢查結果.有變更);
+        assert_eq!(檢查結果.已變更條目, vec!["demo"]);
+        assert_eq!(fs::read_to_string(&名錄路徑).unwrap(), 原文);
+
+        // 2. 實際同步寫回: 保留所有手寫註釋並精準更新 provides
+        let 同步結果 = assert_ok!(同步配方名錄(
+            &名錄路徑,
+            &下載場地,
+            &同步名錄選項 {
+                不下載: true,
+                白跑: false,
+                僅檢查: false,
+                ..Default::default()
+            }
+        ));
+        assert!(同步結果.有變更);
+        let 新原文 = fs::read_to_string(&名錄路徑).unwrap();
+        assert!(新原文.contains("# 頂部手寫註釋必須保留"));
+        assert!(新原文.contains("# 元配方集不應被觸動"));
+        assert!(新原文.contains("# 行內註釋保留"));
+        assert!(新原文.contains("schema:demo"));
+        assert!(新原文.contains("dict:demo"));
+        assert!(新原文.contains("opencc:demo.json"));
+        assert!(!新原文.contains("schema:old_demo"));
+
+        // 3. 再次同步應冪等無變更
+        let 二次結果 = assert_ok!(同步配方名錄(
+            &名錄路徑,
+            &下載場地,
+            &同步名錄選項 {
+                不下載: true,
+                白跑: false,
+                僅檢查: true,
+                ..Default::default()
+            }
+        ));
+        assert!(!二次結果.有變更);
+    }
+
+    #[test]
+    fn 測試向名錄收錄配方_自動推導標識名稱依賴與provides並保留註釋() {
+        let tmp = tempfile::tempdir().unwrap();
+        let 下載場地 = tmp.path().join("pkg");
+        let 倉庫目錄 = 下載場地.join("lotem").join("rime-combo-jyutping");
+        fs::create_dir_all(&倉庫目錄).unwrap();
+        fs::write(
+            倉庫目錄.join("combo_jyutping.schema.yaml"),
+            r#"
+schema:
+  schema_id: combo_jyutping
+  name: 宮保粵拼
+  dependencies:
+    - jyut6ping3
+key_binder:
+  __include: default:/key_binder
+__patch:
+  - combo_jyutping.custom:/patch?
+"#,
+        )
+        .unwrap();
+
+        let 名錄路徑 = tmp.path().join("catalog.toml");
+        fs::write(
+            &名錄路徑,
+            "# 原有手寫註釋\n\n[recipes.prelude]\nsource = \"rime/rime-prelude\"\n",
+        )
+        .unwrap();
+
+        let 結果 = assert_ok!(向名錄收錄配方(
+            &名錄路徑,
+            "lotem/rime-combo-jyutping",
+            None,
+            None,
+            &下載場地,
+            &同步名錄選項 {
+                不下載: true,
+                白跑: false,
+                僅檢查: false,
+                ..Default::default()
+            }
+        ));
+        assert_eq!(結果.標識, "combo-jyutping");
+        assert_eq!(結果.顯示名稱.as_deref(), Some("宮保粵拼"));
+        assert!(結果.依賴列表.contains(&"prelude".to_string()));
+        assert!(結果.依賴列表.contains(&"cantonese".to_string()));
+        assert_eq!(結果.提供資產, vec!["schema:combo_jyutping"]);
+        assert!(結果.未決依賴.is_empty());
+
+        let 新原文 = fs::read_to_string(&名錄路徑).unwrap();
+        assert!(新原文.contains("# 原有手寫註釋"));
+        let 解析名錄 = assert_ok!(配方名錄::從文件讀取(&名錄路徑));
+        let 條目 = &解析名錄.recipes["combo-jyutping"];
+        assert_eq!(條目.name.as_deref(), Some("宮保粵拼"));
+        assert_eq!(條目.source.as_deref(), Some("lotem/rime-combo-jyutping"));
+        assert_eq!(條目.provides, vec!["schema:combo_jyutping"]);
+
+        // 重複收錄同一標識應報錯防呆
+        assert_err!(向名錄收錄配方(
+            &名錄路徑,
+            "lotem/rime-combo-jyutping",
+            None,
+            None,
+            &下載場地,
+            &同步名錄選項 {
+                不下載: true,
+                白跑: false,
+                僅檢查: false,
+                ..Default::default()
+            }
         ));
     }
 }
