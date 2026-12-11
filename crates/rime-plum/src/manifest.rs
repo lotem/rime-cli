@@ -3,12 +3,15 @@ use indexmap::IndexMap;
 use lazy_static::lazy_static;
 use regex::Regex;
 use serde::{Deserialize, Serialize};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 use std::fs;
 use std::io::Write;
 use std::path::{Path, PathBuf};
 
+use crate::analyze::{
+    依賴確認決定, 依賴確認回調, 待確認依賴請求, 按緩存與已提供資產分析目錄依賴, 格式化未決依賴摘要,
+};
 use crate::{展開家目錄, 工作場地};
 
 const 內置名錄原文: &str = include_str!("default_catalog.toml");
@@ -542,6 +545,9 @@ pub struct 名錄配方項 {
     pub catalogs: Vec<String>,
     #[serde(default)]
     pub dependencies: Vec<配方依賴>,
+    /// 顯式聲明本配方包提供的資產列表 (如 `schema:luna_pinyin`, `dict:luna_pinyin`, `config:default`, `essay`, `opencc:emoji_suggestion.json`, `gram:zh-hant-t-essay-bgw`)
+    #[serde(default)]
+    pub provides: Vec<String>,
     #[serde(default)]
     pub install: Option<安裝規則>,
     #[serde(default)]
@@ -805,54 +811,78 @@ pub struct 新建配方結果 {
     pub 文件路徑: PathBuf,
     pub 模板類型: 配方模板類型,
     pub 探測方案: Vec<String>,
+    pub 探測韻書: Vec<String>,
+    pub 推斷依賴: Vec<String>,
+    pub 未決依賴: Vec<String>,
 }
 
 fn toml字符串字面量(值: &str) -> String {
     toml::Value::String(值.to_string()).to_string()
 }
 
-fn 探測目錄輸入方案(目錄: &Path) -> anyhow::Result<Vec<String>> {
-    if !目錄.is_dir() {
-        return Ok(Vec::new());
-    }
-    let mut 方案列表 = Vec::new();
-    for 條目 in fs::read_dir(目錄)? {
-        let 條目 = 條目?;
-        let 路徑 = 條目.path();
-        if !路徑.is_file() {
-            continue;
-        }
-        if let Some(檔名) = 路徑.file_name().and_then(|s| s.to_str()) {
-            if let Some(方案名) = 檔名.strip_suffix(".schema.yaml") {
-                if !方案名.is_empty() {
-                    方案列表.push(方案名.to_string());
-                }
-            }
-        }
-    }
-    方案列表.sort();
-    Ok(方案列表)
-}
-
-fn 生成方案倉庫模板(配方標識: &str, 探測方案: &[String]) -> String {
+fn 生成方案倉庫模板(
+    配方標識: &str,
+    探測方案: &[String],
+    探測韻書: &[String],
+    依賴列表: &[String],
+    未決依賴: &[String],
+) -> String {
     let 標識字面量 = toml字符串字面量(配方標識);
-    let 方案清單文本 = 探測方案.join(", ");
-    let 方案數組文本 = 探測方案
-        .iter()
-        .map(|s| toml字符串字面量(s))
-        .collect::<Vec<_>>()
-        .join(", ");
-    format!(
-        r#"# Rime 方案倉庫配方 (由 `rime new` 根據目錄內已有方案自動生成)
-# 探測到的輸入方案: {方案清單文本}
-# 使用方式: 在本目錄執行 `rime install --deploy`, 或發佈後供他人 `rime install <方家>/<倉庫名>`
+    let mut 頭註釋 = String::from(
+        "# Rime 方案倉庫配方 (由 `rime new` 掃描目錄內 YAML 資產並分析依賴生成)\n",
+    );
+    if !探測方案.is_empty() {
+        頭註釋.push_str(&format!("# 探測到的輸入方案: {}\n", 探測方案.join(", ")));
+    }
+    if !探測韻書.is_empty() {
+        頭註釋.push_str(&format!("# 探測到的韻書: {}\n", 探測韻書.join(", ")));
+    }
+    頭註釋.push_str(
+        "# 使用方式: 在本目錄執行 `rime install --deploy`, 或發佈後供他人 `rime install <方家>/<倉庫名>`\n",
+    );
 
+    let 依賴段落 = if 依賴列表.is_empty() {
+        "# 聲明本方案依賴的其他配方 (支持名錄簡寫, 完整名片或帶參調用)\n# dependencies = [\"prelude\"]\n"
+            .to_string()
+    } else {
+        let mut 段 = String::from("dependencies = [\n");
+        for 依賴 in 依賴列表 {
+            段.push_str(&format!("  {},\n", toml字符串字面量(依賴)));
+        }
+        段.push_str("]\n");
+        段
+    };
+
+    let 未決註釋 = if 未決依賴.is_empty() {
+        String::new()
+    } else {
+        let mut 註釋 = String::from("# TODO: 以下外部依賴尚未確定來源, 請核實後補入 dependencies:\n");
+        for 條 in 未決依賴 {
+            註釋.push_str(&format!("#   - {條}\n"));
+        }
+        註釋
+    };
+
+    let 步驟註釋 = if 探測方案.is_empty() {
+        "# 可選後置步驟 (安裝文件之後依序執行)\n# steps = [\n#   { patch = { config = \"default\", key = \"menu/page_size\", value = \"9\" } },\n# ]\n"
+            .to_string()
+    } else {
+        let 方案數組文本 = 探測方案
+            .iter()
+            .map(|s| toml字符串字面量(s))
+            .collect::<Vec<_>>()
+            .join(", ");
+        format!(
+            "# 可選後置步驟 (安裝文件之後依序執行)\n# steps = [\n#   {{ add = [{方案數組文本}] }},\n#   {{ patch = {{ config = \"default\", key = \"menu/page_size\", value = \"9\" }} }},\n# ]\n"
+        )
+    };
+
+    format!(
+        r#"{頭註釋}
 [recipe]
 id = {標識字面量}
 name = {標識字面量}
-# 聲明本方案依賴的其他配方 (支持名錄簡寫, 完整名片或帶參調用)
-# dependencies = ["prelude"]
-
+{依賴段落}{未決註釋}
 # 按需精確控制編譯期源碼與運行時資源的分流規則 (省略時按默認約定自動分流)
 # [install]
 # source = ["*.schema.yaml", "*.dict.yaml"]
@@ -863,12 +893,7 @@ name = {標識字面量}
 # [params]
 # schema = {{ required = true, description = "目標輸入方案" }}
 
-# 可選後置步驟 (安裝文件之後依序執行)
-# steps = [
-#   {{ add = [{方案數組文本}] }},
-#   {{ patch = {{ config = "default", key = "menu/page_size", value = "9" }} }},
-# ]
-"#
+{步驟註釋}"#
     )
 }
 
@@ -902,11 +927,36 @@ steps = [
 }
 
 /// 在指定基準目錄 (或子目錄 `名稱`) 內生成起步 `recipe.toml`:
-/// - 若目標目錄已有 `*.schema.yaml`, 生成方案倉庫模板; 否則生成個人配置模板.
+/// - 使用內置默認名錄掃描目錄內 YAML 依賴 (非交互模式);
+/// - 若目標目錄已有 `*.schema.yaml` 或 `*.dict.yaml`, 生成含依賴分析結果的方案倉庫模板; 否則生成個人配置模板.
 /// - 若 `recipe.toml` 已存在則報錯中止, 絕不覆蓋既有文件.
 pub fn 創建配方模板(
     基準目錄: &Path,
     名稱: Option<&str>,
+) -> anyhow::Result<新建配方結果> {
+    let 名錄 = 配方名錄::內置默認();
+    按名錄創建配方模板(基準目錄, 名稱, &名錄, None)
+}
+
+/// 結合生效名錄與可選 `依賴確認回調` 掃描目錄並生成完整的 `recipe.toml`:
+/// - `唯一命中` 的名錄依賴自動寫入 `dependencies`;
+/// - `重名歧義` / `約定猜測` / `未找到` 項目若提供 `確認回調` 則詢問用家決定, 否則以 `# TODO` 註釋記錄.
+pub fn 按名錄創建配方模板(
+    基準目錄: &Path,
+    名稱: Option<&str>,
+    名錄: &配方名錄,
+    確認回調: Option<&dyn 依賴確認回調>,
+) -> anyhow::Result<新建配方結果> {
+    按名錄與緩存創建配方模板(基準目錄, 名稱, 名錄, None, 確認回調)
+}
+
+/// 結合生效名錄, 本地 `pkg/` 緩存倉庫實時掃描結果與可選 `依賴確認回調` 掃描目錄並生成 `recipe.toml`
+pub fn 按名錄與緩存創建配方模板(
+    基準目錄: &Path,
+    名稱: Option<&str>,
+    名錄: &配方名錄,
+    下載場地: Option<&Path>,
+    確認回調: Option<&dyn 依賴確認回調>,
 ) -> anyhow::Result<新建配方結果> {
     let 清理名稱 = 名稱.map(str::trim).filter(|s| !s.is_empty());
     let 目標目錄 = match 清理名稱 {
@@ -922,7 +972,6 @@ pub fn 創建配方模板(
         bail!("配方文件已存在, 爲防覆蓋已中止: {}", 配方路徑.display());
     }
 
-    let 探測方案 = 探測目錄輸入方案(&目標目錄)?;
     let 配方標識 = 清理名稱
         .and_then(|n| Path::new(n).file_name())
         .and_then(|s| s.to_str())
@@ -930,12 +979,51 @@ pub fn 創建配方模板(
         .filter(|s| !s.is_empty())
         .unwrap_or("my-rime");
 
-    let (模板類型, 內容) = if 探測方案.is_empty() {
+    let 報告 = 按緩存與已提供資產分析目錄依賴(&目標目錄, 名錄, 下載場地, &BTreeSet::new())?;
+    let 是方案倉庫 = !報告.探測方案.is_empty() || !報告.探測韻書.is_empty();
+
+    let mut 推斷依賴 = Vec::new();
+    let mut 未決依賴 = Vec::new();
+
+    let (模板類型, 內容) = if !是方案倉庫 {
         (配方模板類型::個人配置, 生成個人配置模板(配方標識))
     } else {
+        推斷依賴.extend(報告.唯一命中配方列表());
+        for 項 in 報告.需確認項列表() {
+            if let Some(回調) = 確認回調 {
+                let 請求 = 待確認依賴請求 {
+                    目標配方: 配方標識.to_string(),
+                    資產: 項.資產.clone(),
+                    來源列表: 項.來源列表.clone(),
+                    解析狀態: 項.解析狀態.clone(),
+                };
+                match 回調.確認依賴(&請求)? {
+                    依賴確認決定::選用配方(引用) => {
+                        let 清理 = 引用.trim();
+                        if !清理.is_empty() && !推斷依賴.iter().any(|d| d == 清理) {
+                            推斷依賴.push(清理.to_string());
+                        }
+                    }
+                    依賴確認決定::跳過 => {
+                        未決依賴.push(格式化未決依賴摘要(項));
+                    }
+                    依賴確認決定::中止 => {
+                        bail!("已取消創建 recipe.toml");
+                    }
+                }
+            } else {
+                未決依賴.push(格式化未決依賴摘要(項));
+            }
+        }
         (
             配方模板類型::方案倉庫,
-            生成方案倉庫模板(配方標識, &探測方案),
+            生成方案倉庫模板(
+                配方標識,
+                &報告.探測方案,
+                &報告.探測韻書,
+                &推斷依賴,
+                &未決依賴,
+            ),
         )
     };
 
@@ -953,7 +1041,10 @@ pub fn 創建配方模板(
     Ok(新建配方結果 {
         文件路徑: 配方路徑,
         模板類型,
-        探測方案,
+        探測方案: 報告.探測方案,
+        探測韻書: 報告.探測韻書,
+        推斷依賴,
+        未決依賴,
     })
 }
 
@@ -1511,5 +1602,72 @@ source = "lotem/rime-my-pkg"
         let 方案說明 = assert_ok!(配方說明::從文件讀取(&方案結果.文件路徑));
         assert_eq!(方案說明.recipe.id.as_deref(), Some("rime-wubi"));
         assert!(方案說明.recipe.dependencies.is_empty());
+    }
+
+    #[test]
+    fn 測試按名錄創建配方模板_掃描依賴與回調確認與todo寫入() {
+        struct 測試確認器;
+        impl 依賴確認回調 for 測試確認器 {
+            fn 確認依賴(&self, 請求: &待確認依賴請求) -> anyhow::Result<依賴確認決定> {
+                if 請求.資產.to_string() == "dict:custom_ext" {
+                    Ok(依賴確認決定::選用配方("alice/rime-custom-ext".into()))
+                } else {
+                    Ok(依賴確認決定::跳過)
+                }
+            }
+        }
+
+        let tmp = tempfile::tempdir().unwrap();
+        let 方案目錄 = tmp.path().join("my-pinyin");
+        fs::create_dir_all(&方案目錄).unwrap();
+        fs::write(
+            方案目錄.join("my_pinyin.schema.yaml"),
+            r#"
+schema:
+  schema_id: my_pinyin
+  dependencies:
+    - stroke
+    - unknown_helper
+
+key_binder:
+  __include: default:/key_binder
+
+translator:
+  dictionary: my_pinyin
+"#,
+        )
+        .unwrap();
+        fs::write(
+            方案目錄.join("my_pinyin.dict.yaml"),
+            "---\nname: my_pinyin\nuse_preset_vocabulary: true\nimport_tables:\n  - luna_pinyin\n  - custom_ext\n...\n字\tzi\t1\n",
+        )
+        .unwrap();
+
+        let 名錄 = 配方名錄::內置默認();
+        let 結果 = assert_ok!(按名錄創建配方模板(
+            &方案目錄,
+            None,
+            &名錄,
+            Some(&測試確認器)
+        ));
+        assert_eq!(結果.模板類型, 配方模板類型::方案倉庫);
+        assert_eq!(結果.探測方案, vec!["my_pinyin"]);
+        assert_eq!(結果.探測韻書, vec!["my_pinyin"]);
+        assert!(結果.推斷依賴.contains(&"prelude".to_string()));
+        assert!(結果.推斷依賴.contains(&"essay".to_string()));
+        assert!(結果.推斷依賴.contains(&"luna-pinyin".to_string()));
+        assert!(結果.推斷依賴.contains(&"stroke".to_string()));
+        assert!(結果.推斷依賴.contains(&"alice/rime-custom-ext".to_string()));
+        assert_eq!(結果.未決依賴.len(), 1);
+
+        let 原文 = fs::read_to_string(&結果.文件路徑).unwrap();
+        assert!(原文.contains("TODO:"));
+        assert!(原文.contains("unknown_helper"));
+        let 說明 = assert_ok!(配方說明::從文件讀取(&結果.文件路徑));
+        assert!(說明
+            .recipe
+            .dependencies
+            .contains(&配方依賴::from("alice/rime-custom-ext")));
+        assert!(說明.recipe.dependencies.contains(&配方依賴::from("prelude")));
     }
 }

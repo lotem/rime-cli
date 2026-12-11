@@ -1,17 +1,18 @@
 mod get_rime;
 mod ui;
 
+use std::io::IsTerminal;
 use std::path::PathBuf;
 use std::sync::Arc;
 use structopt::StructOpt;
 
 use rime_plum::{
-    frontend, 下載參數, 創建配方模板, 加入輸入方案列表, 在目標目錄選擇輸入方案, 安裝源, 展開家目錄,
-    展開處方計劃, 工作區配置, 工作場地, 按名錄執行配方計劃, 整理名錄條目, 測試輸入法固件,
-    處方執行選項, 製備輸入法固件, 解析安裝參數, 計劃動作, 設置引擎構建與整備參數, 載入工作區名錄,
-    部署輸入法固件, 配置補丁, 顯式場地標記, 默認工作區,
+    frontend, 下載參數, 加入輸入方案列表, 在目標目錄選擇輸入方案, 安裝源, 展開家目錄,
+    展開處方計劃, 工作區配置, 工作場地, 按名錄與緩存創建配方模板, 按名錄執行配方計劃, 整理名錄條目,
+    測試輸入法固件, 處方執行選項, 製備輸入法固件, 解析安裝參數, 計劃動作, 設置引擎構建與整備參數,
+    載入工作區名錄, 部署輸入法固件, 配置補丁, 顯式場地標記, 默認工作區,
 };
-use ui::{交互選擇配方, 格式化名錄列表, 終端下載進度條};
+use ui::{交互選擇配方, 格式化名錄列表, 終端下載進度條, 終端依賴確認器};
 
 #[derive(Debug, StructOpt)]
 struct 場地參數 {
@@ -195,6 +196,9 @@ enum 子命令 {
         /// 打開交互式配方選單 (可選傳入關鍵字或 :preset 等元配方縮小候選範圍)
         #[structopt(short = "s", long = "select")]
         選單: bool,
+        /// 非交互模式下若未知配方包存在無法自動確定的依賴, 忽略並繼續
+        #[structopt(long = "ignore-unresolved")]
+        忽略未決依賴: bool,
         /// 要下載的配方引用與參數 (如 :preset, :octagram schema=luna_pinyin variant=hans, ., .:name)
         recipes: Vec<String>,
         #[structopt(flatten)]
@@ -222,6 +226,9 @@ enum 子命令 {
         /// 打開交互式配方選單 (可選傳入關鍵字或 :preset 等元配方縮小候選範圍)
         #[structopt(short = "s", long = "select")]
         選單: bool,
+        /// 非交互模式下若未知配方包存在無法自動確定的依賴, 忽略並繼續
+        #[structopt(long = "ignore-unresolved")]
+        忽略未決依賴: bool,
         /// 安裝完畢後順帶構建輸入法固件
         #[structopt(long = "build")]
         構建: bool,
@@ -371,6 +378,7 @@ fn main() -> anyhow::Result<()> {
         }
         子命令::Download {
             選單,
+            忽略未決依賴,
             recipes,
             下載選項,
         } => {
@@ -380,12 +388,17 @@ fn main() -> anyhow::Result<()> {
             } else {
                 Some(解析安裝參數(&recipes, 當前目錄.as_deref())?)
             };
-            let 選項 = 處方執行選項 {
+            let mut 選項 = 處方執行選項 {
                 不下載: false,
                 白跑: false,
                 下載參數: 下載選項.轉爲下載參數(參數.靜默),
                 本地配方目錄: 當前目錄.clone(),
+                依賴確認回調: None,
+                忽略未決依賴,
             };
+            if !參數.靜默 && std::io::stdin().is_terminal() {
+                選項 = 選項.附帶依賴確認回調(Arc::new(終端依賴確認器));
+            }
             let 名錄 =
                 載入工作區名錄(&工作區配置, Some(&場地.工作區), &場地.下載場地, &選項)?;
             let 步驟列表 = match 預解析步驟 {
@@ -429,6 +442,7 @@ fn main() -> anyhow::Result<()> {
             不下載,
             白跑,
             選單,
+            忽略未決依賴,
             構建,
             部署,
             recipes,
@@ -440,12 +454,17 @@ fn main() -> anyhow::Result<()> {
             } else {
                 Some(解析安裝參數(&recipes, 當前目錄.as_deref())?)
             };
-            let 選項 = 處方執行選項 {
+            let mut 選項 = 處方執行選項 {
                 不下載,
                 白跑,
                 下載參數: 下載選項.轉爲下載參數(參數.靜默),
                 本地配方目錄: 當前目錄,
+                依賴確認回調: None,
+                忽略未決依賴,
             };
+            if !參數.靜默 && !白跑 && std::io::stdin().is_terminal() {
+                選項 = 選項.附帶依賴確認回調(Arc::new(終端依賴確認器));
+            }
             let 名錄 =
                 載入工作區名錄(&工作區配置, Some(&場地.工作區), &場地.下載場地, &選項)?;
             let 步驟列表 = match 預解析步驟 {
@@ -527,8 +546,42 @@ fn main() -> anyhow::Result<()> {
         }
         子命令::New { name } => {
             let 當前目錄 = std::env::current_dir()?;
-            let 結果 = 創建配方模板(&當前目錄, name.as_deref())?;
-            if 結果.探測方案.is_empty() {
+            let 載入選項 = 處方執行選項 {
+                不下載: true,
+                白跑: true,
+                本地配方目錄: Some(當前目錄.clone()),
+                ..Default::default()
+            };
+            let 名錄 = 載入工作區名錄(
+                &工作區配置,
+                Some(&場地.工作區),
+                &場地.下載場地,
+                &載入選項,
+            )?;
+            let 確認器 = 終端依賴確認器;
+            let 確認回調 = if !參數.靜默 && std::io::stdin().is_terminal() {
+                Some(&確認器 as &dyn rime_plum::依賴確認回調)
+            } else {
+                None
+            };
+            let 結果 = 按名錄與緩存創建配方模板(
+                &當前目錄,
+                name.as_deref(),
+                &名錄,
+                Some(&場地.下載場地),
+                確認回調,
+            )?;
+            let mut 摘要片段 = Vec::new();
+            if !結果.探測方案.is_empty() {
+                摘要片段.push(format!("方案: {}", 結果.探測方案.join(", ")));
+            }
+            if !結果.探測韻書.is_empty() {
+                摘要片段.push(format!("韻書: {}", 結果.探測韻書.join(", ")));
+            }
+            if !結果.推斷依賴.is_empty() {
+                摘要片段.push(format!("依賴: {}", 結果.推斷依賴.join(", ")));
+            }
+            if 摘要片段.is_empty() {
                 log::info!(
                     "已創建{}配方模板: {}",
                     結果.模板類型,
@@ -536,9 +589,16 @@ fn main() -> anyhow::Result<()> {
                 );
             } else {
                 log::info!(
-                    "已創建{}配方模板 (探測到方案: {}): {}",
+                    "已創建{}配方模板 ({}): {}",
                     結果.模板類型,
-                    結果.探測方案.join(", "),
+                    摘要片段.join("; "),
+                    結果.文件路徑.display()
+                );
+            }
+            if !結果.未決依賴.is_empty() {
+                log::warn!(
+                    "尚有 {} 項未決依賴已寫入 TODO 註釋, 請檢視並補齊 {}",
+                    結果.未決依賴.len(),
                     結果.文件路徑.display()
                 );
             }

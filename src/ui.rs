@@ -8,8 +8,8 @@ use std::time::Duration;
 
 use rime_plum::manifest::名錄配方項;
 use rime_plum::{
-    下載進度, 下載進度回調, 下載階段, 名錄候選項, 整理名錄條目, 處方步驟, 配方依賴, 配方分類,
-    配方名錄, 配方調用,
+    下載進度, 下載進度回調, 下載階段, 依賴確認決定, 依賴確認回調, 依賴解析狀態, 名錄候選項,
+    待確認依賴請求, 整理名錄條目, 處方步驟, 配方依賴, 配方分類, 配方名錄, 配方調用,
 };
 
 /// 終端下載進度條 (實現 `rime_plum::下載進度回調`, 將 Git 傳輸進度繪製至終端)
@@ -996,6 +996,106 @@ pub fn 交互選擇配方(
     Ok(結果)
 }
 
+/// 終端交互式依賴確認器 (實現 `rime_plum::依賴確認回調`, 供 `rime new` / `install` / `download` 共用)
+#[derive(Debug, Default)]
+pub struct 終端依賴確認器;
+
+impl 依賴確認回調 for 終端依賴確認器 {
+    fn 確認依賴(&self, 請求: &待確認依賴請求) -> anyhow::Result<依賴確認決定> {
+        let stdin = io::stdin();
+        let mut 讀取器 = stdin.lock();
+        let mut 寫入器 = io::stderr();
+        從讀寫流確認依賴(請求, &mut 讀取器, &mut 寫入器)
+    }
+}
+
+fn 從讀寫流確認依賴<R: BufRead, W: Write>(
+    請求: &待確認依賴請求,
+    讀取器: &mut R,
+    寫入器: &mut W,
+) -> anyhow::Result<依賴確認決定> {
+    writeln!(寫入器)?;
+    writeln!(
+        寫入器,
+        "配方 [{}] 缺少外部依賴: {}",
+        請求.目標配方,
+        請求.資產.中文說明()
+    )?;
+    if !請求.來源列表.is_empty() {
+        writeln!(寫入器, "  引用出處: {}", 請求.來源列表.join(", "))?;
+    }
+
+    let 候選列表: &[String] = match &請求.解析狀態 {
+        依賴解析狀態::重名歧義(候選) => {
+            writeln!(寫入器, "  名錄中存在多個同名資產提供者, 請確認:")?;
+            for (idx, 名稱) in 候選.iter().enumerate() {
+                writeln!(寫入器, "    {}. {}", idx + 1, 名稱)?;
+            }
+            候選.as_slice()
+        }
+        依賴解析狀態::約定猜測(候選) => {
+            writeln!(
+                寫入器,
+                "  名錄 provides 未顯式登記, 以下僅爲約定猜測 (請確認):"
+            )?;
+            for (idx, 名稱) in 候選.iter().enumerate() {
+                writeln!(寫入器, "    {}. {}", idx + 1, 名稱)?;
+            }
+            候選.as_slice()
+        }
+        依賴解析狀態::未找到 => {
+            writeln!(寫入器, "  當前名錄中未找到提供該資產的配方包.")?;
+            &[]
+        }
+        依賴解析狀態::唯一命中(配方) => {
+            return Ok(依賴確認決定::選用配方(配方.clone()));
+        }
+    };
+
+    loop {
+        if 候選列表.is_empty() {
+            write!(
+                寫入器,
+                "請輸入依賴來源 (如 owner/repo, 名錄名或本地路徑; 留空跳過, q 中止): "
+            )?;
+        } else {
+            write!(
+                寫入器,
+                "請輸入編號 (1-{}) 或自定義配方引用 (留空跳過, q 中止): ",
+                候選列表.len()
+            )?;
+        }
+        寫入器.flush()?;
+
+        let mut 行 = String::new();
+        let 字節數 = 讀取器.read_line(&mut 行)?;
+        if 字節數 == 0 {
+            return Ok(依賴確認決定::跳過);
+        }
+        let 輸入 = 行.trim();
+        if 輸入.is_empty() {
+            return Ok(依賴確認決定::跳過);
+        }
+        if 輸入.eq_ignore_ascii_case("q") || 輸入.eq_ignore_ascii_case("quit") {
+            return Ok(依賴確認決定::中止);
+        }
+        if !候選列表.is_empty() {
+            if let Ok(編號) = 輸入.parse::<usize>() {
+                if 編號 >= 1 && 編號 <= 候選列表.len() {
+                    return Ok(依賴確認決定::選用配方(候選列表[編號 - 1].clone()));
+                }
+                writeln!(
+                    寫入器,
+                    "編號超出範圍 (請輸入 1-{} 或直接輸入配方引用)",
+                    候選列表.len()
+                )?;
+                continue;
+            }
+        }
+        return Ok(依賴確認決定::選用配方(輸入.to_string()));
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1154,6 +1254,52 @@ mod tests {
                     ]),
                 }),
             ]
+        );
+    }
+
+    #[test]
+    fn 測試終端依賴確認_編號選擇與自定義輸入與跳過中止() {
+        use rime_plum::資產標識;
+
+        let 歧義請求 = 待確認依賴請求 {
+            目標配方: "alice/my-schema".into(),
+            資產: 資產標識::方案("dup".into()),
+            來源列表: vec!["demo.schema.yaml (schema.dependencies)".into()],
+            解析狀態: 依賴解析狀態::重名歧義(vec!["pkg-a".into(), "pkg-b".into()]),
+        };
+
+        // 1. 編號超界重試後選 2 -> pkg-b
+        let mut 輸入1 = Cursor::new(b"9\n2\n".as_slice());
+        let mut 輸出1 = Vec::new();
+        let 決定1 = assert_ok!(從讀寫流確認依賴(&歧義請求, &mut 輸入1, &mut 輸出1));
+        assert_eq!(決定1, 依賴確認決定::選用配方("pkg-b".into()));
+        assert!(String::from_utf8(輸出1).unwrap().contains("編號超出範圍"));
+
+        // 2. 未找到時輸入自定義倉庫名片
+        let 未知請求 = 待確認依賴請求 {
+            目標配方: "alice/my-schema".into(),
+            資產: 資產標識::韻書("ext_dict".into()),
+            來源列表: vec!["demo.dict.yaml (import_tables)".into()],
+            解析狀態: 依賴解析狀態::未找到,
+        };
+        let mut 輸入2 = Cursor::new(b"bob/rime-ext-dict\n".as_slice());
+        let mut 輸出2 = Vec::new();
+        let 決定2 = assert_ok!(從讀寫流確認依賴(&未知請求, &mut 輸入2, &mut 輸出2));
+        assert_eq!(決定2, 依賴確認決定::選用配方("bob/rime-ext-dict".into()));
+
+        // 3. 留空回車跳過, q 中止
+        let mut 輸入3 = Cursor::new(b"\n".as_slice());
+        let mut 輸出3 = Vec::new();
+        assert_eq!(
+            assert_ok!(從讀寫流確認依賴(&未知請求, &mut 輸入3, &mut 輸出3)),
+            依賴確認決定::跳過
+        );
+
+        let mut 輸入4 = Cursor::new(b"q\n".as_slice());
+        let mut 輸出4 = Vec::new();
+        assert_eq!(
+            assert_ok!(從讀寫流確認依賴(&未知請求, &mut 輸入4, &mut 輸出4)),
+            依賴確認決定::中止
         );
     }
 }

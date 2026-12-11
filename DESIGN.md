@@ -171,6 +171,21 @@ steps = [
   ```
 - **TOML (`dependencies` 與 `steps`)**: 統一支持字符串簡寫或結構化表 `{ recipe = "...", params = { ... } }`, 並在展開時替換 `{param}` 佔位符 (兼容 YAML 行內映射 `{__include: grammar:/{variant}}`).
 
+### 5. YAML 靜態依賴分析與免 `recipe.toml` 安裝
+
+爲降低社區方案倉庫的維護門檻 (`rime new` 腳手架與未知包安裝複用同一套純 Rust 分析引擎 `rime-plum::analyze`):
+
+- **靜態掃描與自有資產扣除**: 掃描目錄中的 `*.schema.yaml` (`schema.dependencies`, `*_translator.dictionary`, `reverse_lookup.dictionary`, `__include`/`__patch` 跨文件引用, `grammar.language`, `opencc_config` 並自動排除 OpenCC 內置標準簡繁配置), `*.dict.yaml` (流式頭部截斷至 `...` 解析 `import_tables` 與 `use_preset_vocabulary`, 不解析正文詞條) 與頂層 `*.yaml`, 扣除本目錄自有資產與同一命令已顯式提供的資產, 得出外部缺失資產及引用出處.
+- **名錄可信資產索引 (`provides`) 與本地緩存實時刷新**:
+  - `catalog.toml` 條目支持以 `provides = ["schema:...", "dict:...", "config:...", "opencc:...", "gram:...", "essay"]` 顯式聲明提供的資產 (亦支持無前綴簡寫). 生效詞法作用域名錄 (內置快照 + `config.toml` + 配方 `catalogs`) 構成可信數據源.
+  - 構建資產反向索引時, 凡已在本地 `pkg/` 緩存的名錄倉庫均優先以實時掃描結果刷新其資產表; 同批安裝中前序展開的配方 (如 `:preset`) 也會將其本地實際資產即時併入 `已提供資產`, 既保證全新離線環境開箱可用, 又能及時反映上游新增或未登記的資產改動.
+- **腳本友好的四態決策邊界**:
+  - **唯一可信命中 (`唯一命中`)**: 生效名錄顯式 `provides` 中恰好唯一命中一個無必填參數的配方 -> **自動納入依賴圖, 不停下確認**, 保障腳本無人值守自主運行.
+  - **重名歧義 / 約定猜測 / 未找到**: 不可靠或信息不足 -> 在交互終端下通過 `依賴確認回調` 詢問用家選擇或輸入來源; 在非交互/腳本模式下默認**嚴格報錯中止**並列出候選與引用出處 (可按需以 `--ignore-unresolved` 顯式忽略, 或以 `--dry-run` 白跑檢視告警).
+- **觸發範圍**:
+  - `rime new`: 掃描目標目錄分析依賴, 自動將 `唯一命中` 寫入 `dependencies`, 交互詢問未決項 (非交互模式自動生成 `# TODO` 註釋).
+  - `rime install` / `rime download`: 僅對「不在生效名錄中且無 `recipe.toml`」的未知配方包自動觸發分析與遞歸展開; 既有 `recipe.toml` 或名錄條目始終嚴格遵循其顯式聲明.
+
 ---
 
 ## 五. 命令行子命令與執行管線
@@ -199,11 +214,11 @@ sequenceDiagram
 
 | 子命令 | 輸入場地 | 輸出場地 | `librime` `RimeTraits` 映射 | 職責說明 |
 | :--- | :--- | :--- | :--- | :--- |
-| `rime new [name]` | 目標目錄現有文件 | `<目錄>/recipe.toml` | *(不調用 `librime`)* | 智能腳手架: 探測目錄內 `*.schema.yaml` 自動選擇方案倉庫或個人配置模板, 既有文件絕不覆蓋. |
+| `rime new [name]` | 目標目錄現有 YAML 與生效名錄 | `<目錄>/recipe.toml` | *(不調用 `librime`)* | 智能腳手架: 掃描目錄內 YAML 資產並分析依賴, 自動填入名錄唯一命中依賴並交互確認未決項 (無方案/韻書時生成個人配置模板), 既有文件絕不覆蓋. |
 | `rime list [-l] [keywords...]` | 生效名錄 | *(標準輸出)* | *(不調用 `librime`)* | 只讀列出當前生效名錄 (保留 TOML 原序; 帶參數時按命令行順序展開). |
 | `rime env [vars...]` | 工作區與系統環境 | *(標準輸出)* | *(不調用 `librime`)* | 查詢 `RIME_WORKSPACE`, 四場地路徑, `RIME_FRONTEND` 與已探測前端. |
-| `rime download [-s] [recipes...]` | 遠端 Git 倉庫 | `DOWNLOAD_DIR/<方家>/<名字>` | *(不調用 `librime`)* | 下載目標配方及其傳遞依賴至 `pkg/`, 支持 `-s/--select` 選單. |
-| `rime install [-s] [--no-download] [--dry-run] [--build] [--deploy] [recipes...]` | `DOWNLOAD_DIR` / 本地目錄 | `SOURCE_DIR` 及 `STAGING_DIR` (可串聯構建與部署) | 執行 `add`/`patch`/`select`/`build`/`test` 時按需調用 | 展開配方依賴與步驟並分流安裝; `--dry-run` 爲白跑預覽; `-s/--select` 啓動終端多選菜單. |
+| `rime download [-s] [--ignore-unresolved] [recipes...]` | 遠端 Git 倉庫 | `DOWNLOAD_DIR/<方家>/<名字>` | *(不調用 `librime`)* | 下載目標配方及其傳遞依賴至 `pkg/` (未知包自動分析依賴), 支持 `-s/--select` 選單. |
+| `rime install [-s] [--no-download] [--dry-run] [--ignore-unresolved] [--build] [--deploy] [recipes...]` | `DOWNLOAD_DIR` / 本地目錄 | `SOURCE_DIR` 及 `STAGING_DIR` (可串聯構建與部署) | 執行 `add`/`patch`/`select`/`build`/`test` 時按需調用 | 展開配方依賴與步驟並分流安裝 (無 `recipe.toml` 未知包自動分析依賴); `--dry-run` 爲白跑預覽; `-s/--select` 啓動終端多選菜單. |
 | `rime add <schemata...>` | `SOURCE_DIR` | `SOURCE_DIR/default.custom.yaml` | `shared/user = SOURCE_DIR`, `staging = STAGING_DIR/build` | 向 `default.custom.yaml` 的 `patch/schema_list` 追加輸入方案. |
 | `rime patch <cfg> <k> <v>` | `SOURCE_DIR` | `SOURCE_DIR/<cfg>.custom.yaml` | `shared/user = SOURCE_DIR`, `staging = STAGING_DIR/build` | 調用 `RimeLeversApi` 生成與手寫格式一致的配置補丁. |
 | `rime select <schema>` | `TARGET_DIR/user.yaml` | `TARGET_DIR/user.yaml` | `shared/user/prebuilt/staging = TARGET_DIR` | 就地讀寫目標目錄 `user.yaml` 的 `var/previously_selected_schema`, 保留既有運行時紐且不污染 `src/` 與 `stage/`. |

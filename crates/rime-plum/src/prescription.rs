@@ -1,9 +1,14 @@
 use anyhow::{anyhow, bail, Context};
 use std::borrow::Cow;
-use std::collections::{BTreeMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashSet};
 use std::fmt;
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 
+use crate::analyze::{
+    依賴確認決定, 依賴確認回調, 名錄資產索引, 待確認依賴請求, 掃描目錄資產,
+    按緩存與已提供資產分析目錄依賴, 格式化未決依賴摘要, 資產標識,
+};
 use crate::download::{下載參數, 下載配方包, 檢出倉庫分支};
 use crate::install::{安裝統計, 從目錄安裝配方, 按規則安裝配方};
 use crate::manifest::{
@@ -19,7 +24,7 @@ use crate::rime_levers::{
 use crate::{展開家目錄, 工作場地};
 
 /// 執行用家處方時的選項
-#[derive(Debug, Clone, Default)]
+#[derive(Clone, Default)]
 pub struct 處方執行選項 {
     pub 不下載: bool,
     pub 白跑: bool,
@@ -27,6 +32,31 @@ pub struct 處方執行選項 {
     /// 若設爲某目錄 (如 `rime install` / `download` 的當前工作目錄),
     /// 則自動疊加該目錄的 `catalog.toml`, 並在解析 `:<name>` 時優先查找 `<name>.recipe.toml`
     pub 本地配方目錄: Option<PathBuf>,
+    /// 當未知配方包 (無 `recipe.toml` 且不在名錄中) 存在歧義, 猜測或未找到的依賴時調用;
+    /// 爲 `None` (非交互/腳本模式) 時默認報錯中止
+    pub 依賴確認回調: Option<Arc<dyn 依賴確認回調>>,
+    /// 非交互模式下若遇未決依賴是否忽略並繼續 (默認 false, 即嚴格報錯防呆)
+    pub 忽略未決依賴: bool,
+}
+
+impl 處方執行選項 {
+    pub fn 附帶依賴確認回調(mut self, 回調: Arc<dyn 依賴確認回調>) -> Self {
+        self.依賴確認回調 = Some(回調);
+        self
+    }
+}
+
+impl fmt::Debug for 處方執行選項 {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("處方執行選項")
+            .field("不下載", &self.不下載)
+            .field("白跑", &self.白跑)
+            .field("下載參數", &self.下載參數)
+            .field("本地配方目錄", &self.本地配方目錄)
+            .field("依賴確認回調", &self.依賴確認回調.is_some())
+            .field("忽略未決依賴", &self.忽略未決依賴)
+            .finish()
+    }
 }
 
 /// 單個待安裝配方包的來源 (工作區緩存中的遠端配方名片, 或本地文件系統目錄)
@@ -190,15 +220,41 @@ pub fn 展開處方計劃(
     下載場地: &Path,
     選項: &處方執行選項,
 ) -> anyhow::Result<Vec<計劃動作>> {
+    let 有效基準 = 基準目錄.or(選項.本地配方目錄.as_deref());
+    let mut 初始已提供資產 = BTreeSet::new();
+    for 步驟 in 步驟列表 {
+        let 引用文本 = match 步驟 {
+            處方步驟::簡寫配方(s) => Some(s.as_str()),
+            處方步驟::調用配方(調用) => Some(調用.recipe.as_str()),
+            _ => None,
+        };
+        let Some(原始引用) = 引用文本 else {
+            continue;
+        };
+        if let Ok(配方引用::名稱或倉庫(目標)) = 配方引用::解析(原始引用) {
+            if 是本地路徑引用(&目標) {
+                let 目錄 = 規範化本地路徑(&目標, 有效基準);
+                if let Ok(掃描) = 掃描目錄資產(&目錄) {
+                    初始已提供資產.extend(掃描.自有資產);
+                }
+            } else {
+                let 基名 = 目標.split_once('@').map_or(目標.as_str(), |(前, _)| 前);
+                初始已提供資產.extend(名錄資產索引::配方提供資產(名錄, 基名));
+            }
+        } else if let Ok(配方引用::名錄配方(名稱)) = 配方引用::解析(原始引用) {
+            初始已提供資產.extend(名錄資產索引::配方提供資產(名錄, &名稱));
+        }
+    }
+
     let mut 展開器 = 計劃展開器 {
         下載場地,
         選項,
         已同步倉庫: HashSet::new(),
         已計劃安裝包: HashSet::new(),
+        已提供資產: 初始已提供資產,
         正在展開棧: Vec::new(),
         計劃: Vec::new(),
     };
-    let 有效基準 = 基準目錄.or(選項.本地配方目錄.as_deref());
     let 初始所屬倉庫 = 選項.本地配方目錄.as_deref().map(|p| {
         let 規範 = std::fs::canonicalize(p).unwrap_or_else(|_| p.to_path_buf());
         倉庫上下文 {
@@ -324,6 +380,7 @@ struct 倉庫上下文 {
 
 struct 安裝源說明 {
     說明: 配方說明,
+    有顯式說明: bool,
     倉庫名錄: Option<配方名錄>,
     所屬倉庫: Option<倉庫上下文>,
     基準目錄: Option<PathBuf>,
@@ -336,6 +393,8 @@ struct 已解析配方 {
     倉庫名錄: Option<配方名錄>,
     所屬倉庫: Option<倉庫上下文>,
     基準目錄: Option<PathBuf>,
+    需要自動推斷依賴: bool,
+    名錄提供資產: BTreeSet<資產標識>,
 }
 
 fn 構造子配方文件路徑(倉庫根目錄: &Path, 子配方名: &str) -> PathBuf {
@@ -444,6 +503,7 @@ struct 計劃展開器<'a> {
     選項: &'a 處方執行選項,
     已同步倉庫: HashSet<(String, String)>,
     已計劃安裝包: HashSet<(安裝源, Option<安裝規則>)>,
+    已提供資產: BTreeSet<資產標識>,
     正在展開棧: Vec<String>,
     計劃: Vec<計劃動作>,
 }
@@ -482,7 +542,8 @@ impl 計劃展開器<'_> {
             安裝源::配方名片(名片) => {
                 let 本地倉庫 = self.確保倉庫就緒(名片)?;
                 let 說明路徑 = 本地倉庫.join("recipe.toml");
-                let 說明 = if 允許覆蓋說明 && 說明路徑.is_file() {
+                let 有顯式說明 = 說明路徑.is_file();
+                let 說明 = if 允許覆蓋說明 && 有顯式說明 {
                     配方說明::從文件讀取(&說明路徑)?
                 } else {
                     預設說明
@@ -503,6 +564,7 @@ impl 計劃展開器<'_> {
                 };
                 Ok(安裝源說明 {
                     說明,
+                    有顯式說明,
                     倉庫名錄,
                     所屬倉庫,
                     基準目錄: None,
@@ -513,7 +575,8 @@ impl 計劃展開器<'_> {
                     bail!("找不到本地配方目錄: {}", 目錄路徑.display());
                 }
                 let 說明路徑 = 目錄路徑.join("recipe.toml");
-                let 說明 = if 允許覆蓋說明 && 說明路徑.is_file() {
+                let 有顯式說明 = 說明路徑.is_file();
+                let 說明 = if 允許覆蓋說明 && 有顯式說明 {
                     配方說明::從文件讀取(&說明路徑)?
                 } else {
                     預設說明
@@ -530,6 +593,7 @@ impl 計劃展開器<'_> {
                 });
                 Ok(安裝源說明 {
                     說明,
+                    有顯式說明,
                     倉庫名錄,
                     所屬倉庫,
                     基準目錄: Some(目錄路徑.clone()),
@@ -583,6 +647,8 @@ impl 計劃展開器<'_> {
                             倉庫名錄,
                             所屬倉庫: Some(當前倉庫.clone()),
                             基準目錄: 下級基準,
+                            需要自動推斷依賴: false,
+                            名錄提供資產: BTreeSet::new(),
                         });
                     }
                 }
@@ -591,6 +657,7 @@ impl 計劃展開器<'_> {
                     .recipes
                     .get(&名稱)
                     .ok_or_else(|| anyhow!("配方名錄中找不到配方 [:{}]", 名稱))?;
+                let 名錄提供資產 = 名錄資產索引::配方提供資產(名錄, &名稱);
                 let mut 說明 = 條目.轉爲配方說明(&名稱);
                 let 安裝目標 = 解析可選安裝源(&名稱, 條目.source.as_deref(), 基準目錄)?;
                 let mut 倉庫名錄 = None;
@@ -616,6 +683,8 @@ impl 計劃展開器<'_> {
                     倉庫名錄,
                     所屬倉庫: 目標所屬倉庫,
                     基準目錄: 下級基準,
+                    需要自動推斷依賴: false,
+                    名錄提供資產,
                 })
             }
             配方引用::倉庫子配方 { 倉庫, 名稱 } => {
@@ -698,6 +767,8 @@ impl 計劃展開器<'_> {
                     倉庫名錄,
                     所屬倉庫: 目標所屬倉庫,
                     基準目錄: 下級基準,
+                    需要自動推斷依賴: false,
+                    名錄提供資產: BTreeSet::new(),
                 })
             }
             配方引用::名稱或倉庫(目標) => {
@@ -743,17 +814,26 @@ impl 計劃展開器<'_> {
                             路徑: 父目錄.clone(),
                         }),
                         基準目錄: Some(父目錄),
+                        需要自動推斷依賴: false,
+                        名錄提供資產: BTreeSet::new(),
                     });
                 }
 
-                let (mut 說明, 安裝目標) = if 是本地路徑引用(&目標) {
+                let (mut 說明, 安裝目標, 來自名錄, 名錄提供資產) = if 是本地路徑引用(&目標) {
                     (
                         配方說明::default(),
                         Some(安裝源::本地目錄(規範化本地路徑(&目標, 基準目錄))),
+                        false,
+                        BTreeSet::new(),
                     )
                 } else if let Some(條目) = 名錄.recipes.get(&目標) {
                     let 源 = 解析可選安裝源(&目標, 條目.source.as_deref(), 基準目錄)?;
-                    (條目.轉爲配方說明(&目標), 源)
+                    (
+                        條目.轉爲配方說明(&目標),
+                        源,
+                        true,
+                        名錄資產索引::配方提供資產(名錄, &目標),
+                    )
                 } else if let Some((基名, 版本)) = 目標.split_once('@') {
                     if let Some(條目) = 名錄.recipes.get(基名) {
                         let 版本 = 版本.trim();
@@ -777,26 +857,37 @@ impl 計劃展開器<'_> {
                                 bail!("本地目錄配方 [{}] 不支持指定分支 [{}]", 基名, 版本)
                             }
                         };
-                        (條目.轉爲配方說明(基名), Some(目標源))
+                        (
+                            條目.轉爲配方說明(基名),
+                            Some(目標源),
+                            true,
+                            名錄資產索引::配方提供資產(名錄, 基名),
+                        )
                     } else {
                         (
                             配方說明::default(),
                             Some(安裝源::配方名片(解析直接配方名片(&目標)?)),
+                            false,
+                            BTreeSet::new(),
                         )
                     }
                 } else {
                     (
                         配方說明::default(),
                         Some(安裝源::配方名片(解析直接配方名片(&目標)?)),
+                        false,
+                        BTreeSet::new(),
                     )
                 };
 
                 let mut 倉庫名錄 = None;
                 let mut 目標所屬倉庫 = None;
                 let mut 下級基準 = None;
+                let mut 有顯式說明 = false;
                 if let Some(ref 源) = 安裝目標 {
                     let 結果 = self.準備安裝源並加載說明(源, 說明, true)?;
                     說明 = 結果.說明;
+                    有顯式說明 = 結果.有顯式說明;
                     倉庫名錄 = 結果.倉庫名錄;
                     目標所屬倉庫 = 結果.所屬倉庫;
                     下級基準 = 結果.基準目錄;
@@ -813,6 +904,8 @@ impl 計劃展開器<'_> {
                     倉庫名錄,
                     所屬倉庫: 目標所屬倉庫,
                     基準目錄: 下級基準,
+                    需要自動推斷依賴: !來自名錄 && !有顯式說明,
+                    名錄提供資產,
                 })
             }
         }
@@ -930,7 +1023,20 @@ impl 計劃展開器<'_> {
                 Cow::Borrowed(名錄)
             };
 
-        // 4. 保序後序遍歷: 先展開全部依賴 (支持簡寫與帶參數調用中的 {param} 佔位符)
+        // 記錄當前名錄條目顯式聲明的資產; 若對應倉庫已就緒於本地磁盤, 一併實時掃描其真實資產
+        // (使同批安裝中前序配方如 `:preset` 拉取的最新文件能即時惠及後續未知配方包)
+        self.已提供資產.extend(已解析.名錄提供資產);
+        if !已解析.需要自動推斷依賴 {
+            if let Some(ref 倉庫) = 已解析.所屬倉庫 {
+                if 倉庫.路徑.is_dir() {
+                    if let Ok(掃描) = 掃描目錄資產(&倉庫.路徑) {
+                        self.已提供資產.extend(掃描.自有資產);
+                    }
+                }
+            }
+        }
+
+        // 4. 保序後序遍歷: 先展開顯式依賴, 或對無名錄且無 recipe.toml 的未知配方包自動分析依賴
         for 依賴模板 in &說明.recipe.dependencies {
             let 展開依賴 = 依賴模板.展開佔位符(&參數表)?;
             self.展開步驟(
@@ -939,6 +1045,104 @@ impl 計劃展開器<'_> {
                 下級所屬倉庫,
                 下級基準,
             )?;
+        }
+
+        if 已解析.需要自動推斷依賴 {
+            if let Some(ref 倉庫) = 已解析.所屬倉庫 {
+                if 倉庫.路徑.is_dir() {
+                    let 報告 = 按緩存與已提供資產分析目錄依賴(
+                        &倉庫.路徑,
+                        &作用域名錄,
+                        Some(self.下載場地),
+                        &self.已提供資產,
+                    )?;
+                    self.已提供資產.extend(報告.自有資產.clone());
+
+                    let mut 推斷依賴: Vec<String> = Vec::new();
+                    for 配方 in 報告.唯一命中配方列表() {
+                        log::info!("自動推斷配方 [{}] 的依賴: {}", 調用.recipe, 配方);
+                        if !推斷依賴.contains(&配方) {
+                            推斷依賴.push(配方);
+                        }
+                    }
+
+                    let 未決列表 = 報告.需確認項列表();
+                    if !未決列表.is_empty() {
+                        if self.選項.白跑 {
+                            for 項 in &未決列表 {
+                                log::warn!(
+                                    "配方 [{}] 存在未決依賴 (白跑模式已略過確認): {}",
+                                    調用.recipe,
+                                    格式化未決依賴摘要(項)
+                                );
+                            }
+                        } else if let Some(ref 回調) = self.選項.依賴確認回調 {
+                            for 項 in 未決列表 {
+                                let 請求 = 待確認依賴請求 {
+                                    目標配方: 調用.recipe.clone(),
+                                    資產: 項.資產.clone(),
+                                    來源列表: 項.來源列表.clone(),
+                                    解析狀態: 項.解析狀態.clone(),
+                                };
+                                match 回調.確認依賴(&請求)? {
+                                    依賴確認決定::選用配方(引用) => {
+                                        let 清理 = 引用.trim();
+                                        if !清理.is_empty()
+                                            && !推斷依賴.iter().any(|d| d == 清理)
+                                        {
+                                            推斷依賴.push(清理.to_string());
+                                        }
+                                    }
+                                    依賴確認決定::跳過 => {
+                                        log::warn!(
+                                            "已跳過配方 [{}] 的未決依賴: {}",
+                                            調用.recipe,
+                                            項.資產.中文說明()
+                                        );
+                                    }
+                                    依賴確認決定::中止 => {
+                                        self.正在展開棧.pop();
+                                        bail!("已中止展開配方 [{}]", 調用.recipe);
+                                    }
+                                }
+                            }
+                        } else if self.選項.忽略未決依賴 {
+                            for 項 in &未決列表 {
+                                log::warn!(
+                                    "已忽略配方 [{}] 的未決依賴: {}",
+                                    調用.recipe,
+                                    格式化未決依賴摘要(項)
+                                );
+                            }
+                        } else {
+                            let 詳情: Vec<String> = 未決列表
+                                .iter()
+                                .map(|項| format!("  - {}", 格式化未決依賴摘要(項)))
+                                .collect();
+                            self.正在展開棧.pop();
+                            bail!(
+                                "配方 [{}] 存在無法自動確定的依賴 (非交互模式已中止):\n{}\n提示: 請在命令中顯式補充對應配方, 在 config.toml 添加相關 catalog, 使用 --ignore-unresolved 忽略, 或在交互終端運行以手動確認",
+                                調用.recipe,
+                                詳情.join("\n")
+                            );
+                        }
+                    }
+
+                    for 依賴 in 推斷依賴 {
+                        self.展開步驟(
+                            &處方步驟::簡寫配方(依賴),
+                            &作用域名錄,
+                            下級所屬倉庫,
+                            下級基準,
+                        )?;
+                    }
+                }
+            } else if self.選項.白跑 {
+                log::warn!(
+                    "白跑模式下未知配方倉庫尚未緩存, 暫時無法掃描其 YAML 依賴: {}",
+                    調用.recipe
+                );
+            }
         }
 
         // 5. 若此配方對應具體安裝目標且尚未排入計劃, 記錄安裝動作 (按 (來源, 規則) 自動去重)
@@ -1901,5 +2105,286 @@ steps = [
         {
             assert_err!(執行結果);
         }
+    }
+
+    #[test]
+    fn 測試未知配方包免recipe_toml_唯一命中自動展開依賴() {
+        let tmp = tempfile::tempdir().unwrap();
+        let 下載場地 = tmp.path().join("pkg");
+        let 未知包目錄 = 下載場地.join("alice").join("rime-my-sp");
+        fs::create_dir_all(&未知包目錄).unwrap();
+        fs::write(
+            未知包目錄.join("my_sp.schema.yaml"),
+            r#"
+schema:
+  schema_id: my_sp
+  dependencies:
+    - stroke
+key_binder:
+  __include: default:/key_binder
+translator:
+  dictionary: my_sp
+"#,
+        )
+        .unwrap();
+        fs::write(
+            未知包目錄.join("my_sp.dict.yaml"),
+            "---\nname: my_sp\nuse_preset_vocabulary: true\nimport_tables:\n  - luna_pinyin\n...\n",
+        )
+        .unwrap();
+
+        let 名錄 = 配方名錄::內置默認();
+        let 選項 = 處方執行選項 {
+            不下載: true,
+            白跑: false,
+            ..Default::default()
+        };
+        let 計劃 = assert_ok!(展開處方計劃(
+            &簡寫步驟(&["alice/rime-my-sp"]),
+            &名錄,
+            None,
+            &下載場地,
+            &選項,
+        ));
+        let 動作名列表: Vec<String> = 計劃.iter().map(ToString::to_string).collect();
+        let 自身位置 = 動作名列表
+            .iter()
+            .position(|s| s == "install alice/rime-my-sp")
+            .expect("應包含未知包本身");
+        let prelude位置 = 動作名列表
+            .iter()
+            .position(|s| s == "install rime/rime-prelude")
+            .expect("應自動推斷 prelude");
+        let essay位置 = 動作名列表
+            .iter()
+            .position(|s| s == "install rime/rime-essay")
+            .expect("應自動推斷 essay");
+        let luna位置 = 動作名列表
+            .iter()
+            .position(|s| s == "install rime/rime-luna-pinyin")
+            .expect("應自動推斷 luna-pinyin");
+        let stroke位置 = 動作名列表
+            .iter()
+            .position(|s| s == "install rime/rime-stroke")
+            .expect("應自動推斷 stroke");
+        assert!(prelude位置 < 自身位置);
+        assert!(essay位置 < 自身位置);
+        assert!(luna位置 < 自身位置);
+        assert!(stroke位置 < 自身位置);
+    }
+
+    #[test]
+    fn 測試未知配方包_歧義與猜測與未知_非交互報錯與回調確認與同行消歧() {
+        let tmp = tempfile::tempdir().unwrap();
+        let 下載場地 = tmp.path().join("pkg");
+        let 未知包目錄 = tmp.path().join("local-pkg");
+        fs::create_dir_all(&未知包目錄).unwrap();
+        fs::write(
+            未知包目錄.join("demo.schema.yaml"),
+            r#"
+schema:
+  schema_id: demo
+  dependencies:
+    - dup_schema
+    - foo_bar
+    - missing_one
+"#,
+        )
+        .unwrap();
+
+        let 名錄 = assert_ok!(配方名錄::從文本解析(
+            r#"
+[recipes.pkg-a]
+source = "acme/pkg-a"
+provides = ["schema:dup_schema"]
+
+[recipes.pkg-b]
+source = "acme/pkg-b"
+provides = ["schema:dup_schema"]
+
+[recipes.foo-bar]
+source = "acme/rime-foo-bar"
+"#
+        ));
+        let 目標參數 = 未知包目錄.to_str().unwrap();
+
+        // 1. 非交互無回調時, 遇到歧義/猜測/未找到應嚴格報錯中止
+        let 嚴格選項 = 處方執行選項 {
+            不下載: true,
+            白跑: false,
+            ..Default::default()
+        };
+        let 錯誤 = assert_err!(展開處方計劃(
+            &簡寫步驟(&[目標參數]),
+            &名錄,
+            None,
+            &下載場地,
+            &嚴格選項,
+        ));
+        let 錯文 = 錯誤.to_string();
+        assert!(錯文.contains("dup_schema"));
+        assert!(錯文.contains("foo_bar"));
+        assert!(錯文.contains("missing_one"));
+
+        // 2. --dry-run (白跑) 與 --ignore-unresolved 不阻塞
+        let 白跑選項 = 處方執行選項 {
+            不下載: true,
+            白跑: true,
+            ..Default::default()
+        };
+        assert_ok!(展開處方計劃(
+            &簡寫步驟(&[目標參數]),
+            &名錄,
+            None,
+            &下載場地,
+            &白跑選項,
+        ));
+
+        let 忽略選項 = 處方執行選項 {
+            不下載: true,
+            白跑: false,
+            忽略未決依賴: true,
+            ..Default::default()
+        };
+        assert_ok!(展開處方計劃(
+            &簡寫步驟(&[目標參數]),
+            &名錄,
+            None,
+            &下載場地,
+            &忽略選項,
+        ));
+
+        // 3. 掛載確認回調時, 按用家決定展開選中的依賴
+        struct 測試回調;
+        impl 依賴確認回調 for 測試回調 {
+            fn 確認依賴(&self, 請求: &待確認依賴請求) -> anyhow::Result<依賴確認決定> {
+                match 請求.資產.to_string().as_str() {
+                    "schema:dup_schema" => Ok(依賴確認決定::選用配方("pkg-b".into())),
+                    "schema:foo_bar" => Ok(依賴確認決定::選用配方("foo-bar".into())),
+                    _ => Ok(依賴確認決定::跳過),
+                }
+            }
+        }
+        let 交互選項 = 處方執行選項 {
+            不下載: true,
+            白跑: false,
+            ..Default::default()
+        }
+        .附帶依賴確認回調(Arc::new(測試回調));
+        let 確認計劃 = assert_ok!(展開處方計劃(
+            &簡寫步驟(&[目標參數]),
+            &名錄,
+            None,
+            &下載場地,
+            &交互選項,
+        ));
+        let 確認動作: Vec<String> = 確認計劃.iter().map(ToString::to_string).collect();
+        assert!(確認動作.contains(&"install acme/pkg-b".to_string()));
+        assert!(確認動作.contains(&"install acme/rime-foo-bar".to_string()));
+        assert!(!確認動作.contains(&"install acme/pkg-a".to_string()));
+
+        // 4. 同行顯式消歧: 同一命令已包含提供 missing_one / foo_bar 的本地目錄與 pkg-a
+        let 補包目錄 = tmp.path().join("extra-pkg");
+        fs::create_dir_all(&補包目錄).unwrap();
+        fs::write(
+            補包目錄.join("missing_one.schema.yaml"),
+            "schema:\n  schema_id: missing_one\n",
+        )
+        .unwrap();
+        fs::write(
+            補包目錄.join("foo_bar.schema.yaml"),
+            "schema:\n  schema_id: foo_bar\n",
+        )
+        .unwrap();
+        let 消歧計劃 = assert_ok!(展開處方計劃(
+            &簡寫步驟(&[目標參數, "pkg-a", 補包目錄.to_str().unwrap()]),
+            &名錄,
+            None,
+            &下載場地,
+            &嚴格選項,
+        ));
+        let 消歧動作: Vec<String> = 消歧計劃.iter().map(ToString::to_string).collect();
+        assert!(消歧動作.contains(&"install acme/pkg-a".to_string()));
+    }
+
+    #[test]
+    fn 測試本地pkg緩存實時掃描刷新資產索引_補全缺失或過時provides() {
+        let tmp = tempfile::tempdir().unwrap();
+        let 下載場地 = tmp.path().join("pkg");
+
+        // 1. 名錄條目完全未寫 provides (或 provides 過時), 但本地 pkg/ 已有其實際文件
+        let base包目錄 = 下載場地.join("acme").join("rime-base-kit");
+        fs::create_dir_all(&base包目錄).unwrap();
+        fs::write(
+            base包目錄.join("base_new.schema.yaml"),
+            "schema:\n  schema_id: base_new\n",
+        )
+        .unwrap();
+        fs::write(
+            base包目錄.join("base_new.dict.yaml"),
+            "---\nname: base_new\n...\n",
+        )
+        .unwrap();
+
+        let 未知包目錄 = 下載場地.join("alice").join("my-rime");
+        fs::create_dir_all(&未知包目錄).unwrap();
+        fs::write(
+            未知包目錄.join("my_rime.schema.yaml"),
+            r#"
+schema:
+  schema_id: my_rime
+  dependencies:
+    - base_new
+translator:
+  dictionary: base_new
+"#,
+        )
+        .unwrap();
+
+        let 名錄 = assert_ok!(配方名錄::從文本解析(
+            r#"
+[recipes.preset-lite]
+dependencies = ["base-kit"]
+
+[recipes.base-kit]
+source = "acme/rime-base-kit"
+# 刻意只寫舊資產, 未包含新增的 base_new
+provides = ["schema:base_old"]
+"#
+        ));
+
+        let 選項 = 處方執行選項 {
+            不下載: true,
+            白跑: false,
+            ..Default::default()
+        };
+
+        // 情形 A: 單獨安裝未知包 alice/my-rime -> 實時掃描 pkg/ 中已緩存的名錄倉庫, 自動唯一命中 base-kit
+        let 單獨計劃 = assert_ok!(展開處方計劃(
+            &簡寫步驟(&["alice/my-rime"]),
+            &名錄,
+            None,
+            &下載場地,
+            &選項,
+        ));
+        let 單獨動作: Vec<String> = 單獨計劃.iter().map(ToString::to_string).collect();
+        assert_eq!(
+            單獨動作,
+            vec!["install acme/rime-base-kit", "install alice/my-rime"]
+        );
+
+        // 情形 B: 同批安裝 `:preset-lite` 與 `alice/my-rime` -> 前序展開拉取的本地文件即時併入已提供資產, 無阻塞通過
+        let 同批計劃 = assert_ok!(展開處方計劃(
+            &簡寫步驟(&[":preset-lite", "alice/my-rime"]),
+            &名錄,
+            None,
+            &下載場地,
+            &選項,
+        ));
+        let 同批動作: Vec<String> = 同批計劃.iter().map(ToString::to_string).collect();
+        assert_eq!(
+            同批動作,
+            vec!["install acme/rime-base-kit", "install alice/my-rime"]
+        );
     }
 }
