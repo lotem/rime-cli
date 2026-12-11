@@ -67,7 +67,7 @@ pub use recipe::配方名片;
 #[cfg(feature = "librime")]
 pub use rime_levers::{
     加入輸入方案列表, 在目標目錄選擇輸入方案, 測試輸入法固件, 製備輸入法固件,
-    設置引擎構建與整備參數, 選擇輸入方案, 配置補丁,
+    設置引擎共享與構建參數, 設置引擎構建與整備參數, 選擇輸入方案, 配置補丁,
 };
 
 pub(crate) fn 用戶家目錄() -> Option<PathBuf> {
@@ -113,7 +113,7 @@ pub fn 默認工作區() -> PathBuf {
         .unwrap_or_else(|| PathBuf::from(".rime"))
 }
 
-/// 四場地工作區配置 (下載緩存, 編譯源碼, 運行時整備, 部署目標)
+/// 四場地工作區配置 (下載緩存, 編譯源碼, 運行時整備, 部署目標, 及可選前端共享數據目錄)
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct 工作場地 {
     pub 工作區: PathBuf,
@@ -122,6 +122,8 @@ pub struct 工作場地 {
     pub 整備場地: PathBuf,
     pub 目標場地: Option<PathBuf>,
     pub 前端: Option<String>,
+    /// 後備共享數據目錄 (`RimeTraits.shared_data_dir`, 未設時默認等同 `源碼場地`)
+    pub 共享場地: Option<PathBuf>,
 }
 
 impl 工作場地 {
@@ -134,7 +136,16 @@ impl 工作場地 {
             工作區,
             目標場地: None,
             前端: None,
+            共享場地: None,
         }
+    }
+
+    /// 返回生效的 `shared_data_dir` (顯式指定或前端共享目錄, 否則回退至 `源碼場地`)
+    pub fn 有效共享場地(&self) -> &Path {
+        self.共享場地
+            .as_deref()
+            .filter(|p| !p.as_os_str().is_empty())
+            .unwrap_or(&self.源碼場地)
     }
 
     /// 按優先級解析最終部署目標: 顯式 TARGET_DIR > RIME_FRONTEND > `<RIME_WORKSPACE>/target`
@@ -167,24 +178,43 @@ impl 工作場地 {
     }
 
     /// 當未顯式指定 `TARGET_DIR` 且啓用了 `--frontend` / `RIME_FRONTEND` 時,
-    /// 將未顯式指定的 `SOURCE_DIR` 與 `STAGING_DIR` 一併聯動至前端用戶目錄 (`DOWNLOAD_DIR` 仍留在工作區 `pkg/`).
+    /// 將未顯式指定的 `SOURCE_DIR` 與 `STAGING_DIR` 一併聯動至前端用戶目錄 (`DOWNLOAD_DIR` 仍留在工作區 `pkg/`),
+    /// 同時填充前端自帶的 `SHARED_DATA_DIR` 作爲後備源碼目錄.
     /// 若已顯式指定 `TARGET_DIR` 或未啓用前端, 則原樣保持四場地隔離佈局.
     pub fn 套用前端場地(
         &self,
         源碼已顯式: bool,
         整備已顯式: bool,
     ) -> anyhow::Result<(Self, Option<前端類型>)> {
-        let (目標目錄, 命中前端) = self.解析部署目標()?;
-        let mut 結果 = self.clone();
-        if 命中前端.is_some() {
-            if !源碼已顯式 {
-                結果.源碼場地 = 目標目錄.clone();
-            }
-            if !整備已顯式 {
-                結果.整備場地 = 目標目錄;
-            }
+        let 顯式目標 = self.目標場地.as_ref().filter(|p| !p.as_os_str().is_empty());
+        let 前端文本 = self
+            .前端
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty());
+
+        if 顯式目標.is_some() || 前端文本.is_none() {
+            return Ok((self.clone(), None));
         }
-        Ok((結果, 命中前端))
+
+        let 選擇: 前端選擇 = 前端文本.expect("已確認非空").parse()?;
+        let 信息 = frontend::解析前端(選擇)?;
+        let mut 結果 = self.clone();
+        if !源碼已顯式 {
+            結果.源碼場地 = 信息.用戶目錄.clone();
+        }
+        if !整備已顯式 {
+            結果.整備場地 = 信息.用戶目錄.clone();
+        }
+        if 結果
+            .共享場地
+            .as_ref()
+            .filter(|p| !p.as_os_str().is_empty())
+            .is_none()
+        {
+            結果.共享場地 = 信息.共享目錄;
+        }
+        Ok((結果, Some(信息.類型)))
     }
 }
 

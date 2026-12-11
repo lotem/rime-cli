@@ -86,11 +86,13 @@ impl FromStr for 前端選擇 {
     }
 }
 
-/// 探測或解析得到的前端及其用戶目錄
+/// 探測或解析得到的前端及其用戶目錄與共享數據目錄
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct 前端信息 {
     pub 類型: 前端類型,
     pub 用戶目錄: PathBuf,
+    /// 前端軟件自帶的預設共享數據目錄 (`shared_data_dir`, 作為後備源碼目錄)
+    pub 共享目錄: Option<PathBuf>,
 }
 
 impl fmt::Display for 前端信息 {
@@ -137,25 +139,38 @@ struct 系統環境 {
     xdg_data_home: Option<PathBuf>,
     appdata: Option<PathBuf>,
     weasel_user_dir: Option<PathBuf>,
+    weasel_root: Option<PathBuf>,
     weasel_installed: bool,
     squirrel_app_exists: bool,
+    linux_shared_data_dir: Option<PathBuf>,
     emacs_rime_dir: Option<PathBuf>,
     允許調用_emacs: bool,
 }
 
 impl 系統環境 {
     fn 從當前系統() -> Self {
-        let (weasel_user_dir, weasel_installed) = 讀取小狼毫註冊表();
+        let (weasel_user_dir, weasel_root) = 讀取小狼毫註冊表();
+        let weasel_installed = weasel_root.is_some();
         let squirrel_app_exists = cfg!(target_os = "macos")
             && std::path::Path::new("/Library/Input Methods/Squirrel.app").exists();
+        let linux_shared_data_dir = if cfg!(target_os = "linux") {
+            ["/usr/share/rime-data", "/usr/local/share/rime-data"]
+                .iter()
+                .map(PathBuf::from)
+                .find(|p| p.is_dir())
+        } else {
+            None
+        };
         Self {
             home: 讀取非空環境路徑("HOME").or_else(|| 讀取非空環境路徑("USERPROFILE")),
             xdg_config_home: 讀取非空環境路徑("XDG_CONFIG_HOME"),
             xdg_data_home: 讀取非空環境路徑("XDG_DATA_HOME"),
             appdata: 讀取非空環境路徑("APPDATA"),
             weasel_user_dir,
+            weasel_root,
             weasel_installed,
             squirrel_app_exists,
+            linux_shared_data_dir,
             emacs_rime_dir: None,
             允許調用_emacs: true,
         }
@@ -181,7 +196,7 @@ fn 讀取非空環境路徑(變量名: &str) -> Option<PathBuf> {
 }
 
 #[cfg(windows)]
-fn 讀取小狼毫註冊表() -> (Option<PathBuf>, bool) {
+fn 讀取小狼毫註冊表() -> (Option<PathBuf>, Option<PathBuf>) {
     use winreg::enums::{HKEY_CURRENT_USER, HKEY_LOCAL_MACHINE};
     use winreg::RegKey;
 
@@ -193,22 +208,24 @@ fn 讀取小狼毫註冊表() -> (Option<PathBuf>, bool) {
         .filter(|s| !s.is_empty())
         .map(PathBuf::from);
 
-    let has_root = [r"SOFTWARE\WOW6432Node\Rime\Weasel", r"SOFTWARE\Rime\Weasel"]
+    let weasel_root = [r"SOFTWARE\WOW6432Node\Rime\Weasel", r"SOFTWARE\Rime\Weasel"]
         .iter()
-        .any(|path| {
+        .find_map(|path| {
             RegKey::predef(HKEY_LOCAL_MACHINE)
                 .open_subkey(path)
                 .and_then(|key| key.get_value::<String, _>("WeaselRoot"))
-                .map(|s| !s.trim().is_empty())
-                .unwrap_or(false)
+                .ok()
+                .map(|s| s.trim().to_string())
+                .filter(|s| !s.is_empty())
+                .map(PathBuf::from)
         });
 
-    (user_dir, has_root)
+    (user_dir, weasel_root)
 }
 
 #[cfg(not(windows))]
-fn 讀取小狼毫註冊表() -> (Option<PathBuf>, bool) {
-    (None, false)
+fn 讀取小狼毫註冊表() -> (Option<PathBuf>, Option<PathBuf>) {
+    (None, None)
 }
 
 fn 查詢本機_emacs_用戶目錄() -> Option<PathBuf> {
@@ -304,6 +321,37 @@ fn 按環境解析用戶目錄(
     }
 }
 
+fn 按環境解析共享目錄(
+    類型: 前端類型,
+    平台: 目標平台,
+    env: &系統環境,
+) -> Option<PathBuf> {
+    let 鼠須管共享 = || {
+        if env.squirrel_app_exists {
+            Some(PathBuf::from(
+                "/Library/Input Methods/Squirrel.app/Contents/SharedSupport",
+            ))
+        } else {
+            None
+        }
+    };
+    let 小狼毫共享 = || env.weasel_root.as_ref().map(|r| r.join("data"));
+
+    match 類型 {
+        前端類型::鼠須管 => 鼠須管共享(),
+        前端類型::小狼毫 => 小狼毫共享(),
+        前端類型::IbusRime | 前端類型::FcitxRime | 前端類型::Fcitx5Rime => {
+            env.linux_shared_data_dir.clone()
+        }
+        前端類型::EmacsRime => match 平台 {
+            目標平台::MacOS => 鼠須管共享(),
+            目標平台::Windows => 小狼毫共享(),
+            目標平台::Linux => env.linux_shared_data_dir.clone(),
+            目標平台::其他 => None,
+        },
+    }
+}
+
 fn 按平台探測全部前端(平台: 目標平台, env: &系統環境) -> Vec<前端信息> {
     let mut 結果 = Vec::new();
     match 平台 {
@@ -313,6 +361,7 @@ fn 按平台探測全部前端(平台: 目標平台, env: &系統環境) -> Vec<
                     結果.push(前端信息 {
                         類型: 前端類型::鼠須管,
                         用戶目錄: 目錄,
+                        共享目錄: 按環境解析共享目錄(前端類型::鼠須管, 平台, env),
                     });
                 }
             }
@@ -321,16 +370,22 @@ fn 按平台探測全部前端(平台: 目標平台, env: &系統環境) -> Vec<
                     結果.push(前端信息 {
                         類型: 前端類型::EmacsRime,
                         用戶目錄: 目錄,
+                        共享目錄: 按環境解析共享目錄(前端類型::EmacsRime, 平台, env),
                     });
                 }
             }
         }
         目標平台::Windows => {
             if let Ok(目錄) = 按環境解析用戶目錄(前端類型::小狼毫, env) {
-                if env.weasel_installed || env.weasel_user_dir.is_some() || 目錄.exists() {
+                if env.weasel_installed
+                    || env.weasel_root.is_some()
+                    || env.weasel_user_dir.is_some()
+                    || 目錄.exists()
+                {
                     結果.push(前端信息 {
                         類型: 前端類型::小狼毫,
                         用戶目錄: 目錄,
+                        共享目錄: 按環境解析共享目錄(前端類型::小狼毫, 平台, env),
                     });
                 }
             }
@@ -339,6 +394,7 @@ fn 按平台探測全部前端(平台: 目標平台, env: &系統環境) -> Vec<
                     結果.push(前端信息 {
                         類型: 前端類型::EmacsRime,
                         用戶目錄: 目錄,
+                        共享目錄: 按環境解析共享目錄(前端類型::EmacsRime, 平台, env),
                     });
                 }
             }
@@ -355,6 +411,7 @@ fn 按平台探測全部前端(平台: 目標平台, env: &系統環境) -> Vec<
                         結果.push(前端信息 {
                             類型,
                             用戶目錄: 目錄,
+                            共享目錄: 按環境解析共享目錄(類型, 平台, env),
                         });
                     }
                 }
@@ -366,6 +423,7 @@ fn 按平台探測全部前端(平台: 目標平台, env: &系統環境) -> Vec<
                     結果.push(前端信息 {
                         類型: 前端類型::EmacsRime,
                         用戶目錄: 目錄,
+                        共享目錄: None,
                     });
                 }
             }
@@ -383,7 +441,9 @@ fn 按環境解析前端(
         前端選擇::指定(類型) => {
             let 用戶目錄 = 按環境解析用戶目錄(類型, env)?;
             Ok(前端信息 {
-                類型, 用戶目錄
+                類型,
+                用戶目錄,
+                共享目錄: 按環境解析共享目錄(類型, 平台, env),
             })
         }
         前端選擇::自動 => {
@@ -412,6 +472,7 @@ fn 按環境解析前端(
                     Ok(前端信息 {
                         類型: 前端類型::鼠須管,
                         用戶目錄,
+                        共享目錄: 按環境解析共享目錄(前端類型::鼠須管, 平台, env),
                     })
                 }
                 目標平台::Windows => {
@@ -423,6 +484,7 @@ fn 按環境解析前端(
                     Ok(前端信息 {
                         類型: 前端類型::小狼毫,
                         用戶目錄,
+                        共享目錄: 按環境解析共享目錄(前端類型::小狼毫, 平台, env),
                     })
                 }
                 目標平台::Linux | 目標平台::其他 => bail!(
@@ -607,5 +669,58 @@ mod tests {
         ));
         assert_eq!(win_hit.類型, 前端類型::小狼毫);
         assert_eq!(win_hit.用戶目錄, custom_dir);
+    }
+
+    #[test]
+    fn 測試各平台前端共享數據目錄解析() {
+        let tmp = tempfile::tempdir().unwrap();
+        let home = tmp.path().join("home");
+
+        // macOS 鼠須管存在時探測 SharedSupport
+        let mac_env = 系統環境 {
+            home: Some(home.clone()),
+            squirrel_app_exists: true,
+            ..Default::default()
+        };
+        let sq = assert_ok!(按環境解析前端(
+            前端選擇::指定(前端類型::鼠須管),
+            目標平台::MacOS,
+            &mac_env
+        ));
+        assert_eq!(
+            sq.共享目錄,
+            Some(PathBuf::from(
+                "/Library/Input Methods/Squirrel.app/Contents/SharedSupport"
+            ))
+        );
+
+        // Windows 小狼毫拼接 WeaselRoot\data
+        let weasel_root = tmp.path().join("Weasel");
+        let win_env = 系統環境 {
+            appdata: Some(tmp.path().join("AppData")),
+            weasel_root: Some(weasel_root.clone()),
+            weasel_installed: true,
+            ..Default::default()
+        };
+        let ws = assert_ok!(按環境解析前端(
+            前端選擇::指定(前端類型::小狼毫),
+            目標平台::Windows,
+            &win_env
+        ));
+        assert_eq!(ws.共享目錄, Some(weasel_root.join("data")));
+
+        // Linux 前端解析共享數據目錄
+        let linux_shared = tmp.path().join("rime-data");
+        let linux_env = 系統環境 {
+            home: Some(home),
+            linux_shared_data_dir: Some(linux_shared.clone()),
+            ..Default::default()
+        };
+        let f5 = assert_ok!(按環境解析前端(
+            前端選擇::指定(前端類型::Fcitx5Rime),
+            目標平台::Linux,
+            &linux_env
+        ));
+        assert_eq!(f5.共享目錄, Some(linux_shared));
     }
 }

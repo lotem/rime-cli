@@ -9,7 +9,7 @@ use structopt::StructOpt;
 use rime_plum::{
     frontend, 下載參數, 加入輸入方案列表, 在目標目錄選擇輸入方案, 安裝源, 展開家目錄,
     展開處方計劃, 工作區配置, 工作場地, 按名錄與緩存創建配方模板, 按名錄執行配方計劃, 整理名錄條目,
-    測試輸入法固件, 處方執行選項, 製備輸入法固件, 解析安裝參數, 計劃動作, 設置引擎構建與整備參數,
+    測試輸入法固件, 處方執行選項, 製備輸入法固件, 解析安裝參數, 計劃動作, 設置引擎共享與構建參數,
     載入工作區名錄, 部署輸入法固件, 配置補丁, 顯式場地標記, 默認工作區,
 };
 use ui::{交互選擇配方, 格式化名錄列表, 終端下載進度條, 終端依賴確認器};
@@ -72,6 +72,14 @@ struct 場地參數 {
         global = true
     )]
     前端: Option<String>,
+    /// 後備共享數據目錄 (對應 RimeTraits.shared_data_dir; 默認隨 --frontend 探測或等同 SOURCE_DIR)
+    #[structopt(
+        long = "shared-data-dir",
+        env = "SHARED_DATA_DIR",
+        value_name = "DIR",
+        global = true
+    )]
+    共享場地: Option<PathBuf>,
 }
 
 impl 場地參數 {
@@ -133,6 +141,11 @@ impl From<&場地參數> for 工作場地 {
             .filter(|p| !p.as_os_str().is_empty())
             .map(展開家目錄);
         場地.前端 = 參數.前端.clone();
+        場地.共享場地 = 參數
+            .共享場地
+            .as_deref()
+            .filter(|p| !p.as_os_str().is_empty())
+            .map(展開家目錄);
         場地
     }
 }
@@ -318,6 +331,7 @@ fn 輸出環境信息(場地: &工作場地, vars: &[String]) -> anyhow::Result<
     let 全部條目 = [
         ("RIME_WORKSPACE", 場地.工作區.display().to_string()),
         ("DOWNLOAD_DIR", 場地.下載場地.display().to_string()),
+        ("SHARED_DATA_DIR", 場地.有效共享場地().display().to_string()),
         ("SOURCE_DIR", 場地.源碼場地.display().to_string()),
         ("STAGING_DIR", 場地.整備場地.display().to_string()),
         ("TARGET_DIR", 目標場地.display().to_string()),
@@ -340,7 +354,7 @@ fn 輸出環境信息(場地: &工作場地, vars: &[String]) -> anyhow::Result<
             println!("{值}");
         } else {
             anyhow::bail!(
-                "未知的環境變量名: {} (可選: RIME_WORKSPACE, DOWNLOAD_DIR, SOURCE_DIR, STAGING_DIR, TARGET_DIR, RIME_FRONTEND, DETECTED_FRONTENDS)",
+                "未知的環境變量名: {} (可選: RIME_WORKSPACE, DOWNLOAD_DIR, SHARED_DATA_DIR, SOURCE_DIR, STAGING_DIR, TARGET_DIR, RIME_FRONTEND, DETECTED_FRONTENDS)",
                 請求變量
             );
         }
@@ -375,12 +389,12 @@ fn main() -> anyhow::Result<()> {
     match 參數.命令 {
         子命令::Add { schemata } => {
             let (場地, _) = 場地.套用前端場地(源碼已顯式, 整備已顯式)?;
-            設置引擎構建與整備參數(&場地.源碼場地, &場地.整備場地)?;
+            設置引擎共享與構建參數(場地.有效共享場地(), &場地.源碼場地, &場地.整備場地)?;
             加入輸入方案列表(&schemata)?;
         }
         子命令::Build => {
             let (場地, _) = 場地.套用前端場地(源碼已顯式, 整備已顯式)?;
-            設置引擎構建與整備參數(&場地.源碼場地, &場地.整備場地)?;
+            設置引擎共享與構建參數(場地.有效共享場地(), &場地.源碼場地, &場地.整備場地)?;
             製備輸入法固件()?;
         }
         子命令::Deploy => {
@@ -541,7 +555,7 @@ fn main() -> anyhow::Result<()> {
                 );
             }
             if 構建 || 部署 {
-                設置引擎構建與整備參數(&場地.源碼場地, &場地.整備場地)?;
+                設置引擎共享與構建參數(場地.有效共享場地(), &場地.源碼場地, &場地.整備場地)?;
                 製備輸入法固件()?;
             }
             if 部署 {
@@ -628,7 +642,7 @@ fn main() -> anyhow::Result<()> {
         }
         子命令::Patch { config, key, value } => {
             let (場地, _) = 場地.套用前端場地(源碼已顯式, 整備已顯式)?;
-            設置引擎構建與整備參數(&場地.源碼場地, &場地.整備場地)?;
+            設置引擎共享與構建參數(場地.有效共享場地(), &場地.源碼場地, &場地.整備場地)?;
             配置補丁(&config, &key, &value)?;
         }
         子命令::Select { schema } => {

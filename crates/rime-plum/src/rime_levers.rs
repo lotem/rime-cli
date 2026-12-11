@@ -14,22 +14,34 @@ pub fn 設置引擎啓動參數(工作場地: &Path) -> anyhow::Result<()> {
 pub fn 設置引擎構建與整備參數(
     源碼場地: &Path, 整備場地: &Path
 ) -> anyhow::Result<()> {
+    設置引擎共享與構建參數(源碼場地, 源碼場地, 整備場地)
+}
+
+/// 設置 `librime` 引擎的 `shared_data_dir`, `user_data_dir` 與 `staging_dir` (`<整備場地>/build`)
+/// (在就地部署模式下將前端軟件的 `shared_data_dir` 作爲後備源碼目錄傳入引擎)
+pub fn 設置引擎共享與構建參數(
+    共享場地: &Path,
+    源碼場地: &Path,
+    整備場地: &Path,
+) -> anyhow::Result<()> {
     let 編譯產物場地 = 整備場地.join("build");
     log::debug!(
-        "設置引擎啓動參數. 源碼場地: {}, 整備場地: {}, 編譯產物場地: {}",
+        "設置引擎啓動參數. 共享場地: {}, 源碼場地: {}, 整備場地: {}, 編譯產物場地: {}",
+        共享場地.display(),
         源碼場地.display(),
         整備場地.display(),
         編譯產物場地.display()
     );
     std::fs::create_dir_all(源碼場地)?;
     std::fs::create_dir_all(&編譯產物場地)?;
+    let 共享場地〇 = CString::new(共享場地.to_str().ok_or(anyhow!("路徑編碼轉換錯誤"))?)?;
     let 源碼場地〇 = CString::new(源碼場地.to_str().ok_or(anyhow!("路徑編碼轉換錯誤"))?)?;
     let 編譯產物場地〇 = CString::new(編譯產物場地.to_str().ok_or(anyhow!("路徑編碼轉換錯誤"))?)?;
     let 品名〇 = CString::new(env!("CARGO_PKG_NAME"))?;
     let 版本〇 = CString::new(env!("CARGO_PKG_VERSION"))?;
     let mut 啓動參數: RimeTraits = rime_struct_new!();
     啓動參數.data_size = std::mem::size_of::<RimeTraits>() as std::ffi::c_int;
-    啓動參數.shared_data_dir = 源碼場地〇.as_ptr();
+    啓動參數.shared_data_dir = 共享場地〇.as_ptr();
     啓動參數.user_data_dir = 源碼場地〇.as_ptr();
     啓動參數.prebuilt_data_dir = 編譯產物場地〇.as_ptr();
     啓動參數.staging_dir = 編譯產物場地〇.as_ptr();
@@ -594,6 +606,38 @@ sort: by_weight
         assert!(
             !目標目錄.join("build").exists(),
             "不應在部署目標目錄產生多餘的 build 子目錄"
+        );
+    }
+
+    #[test]
+    fn 測試後備共享數據目錄與用戶補丁合成構建() {
+        let tmp = tempfile::tempdir().unwrap();
+        let 共享目錄 = tmp.path().join("shared");
+        let 用戶目錄 = tmp.path().join("user");
+        let 整備目錄 = tmp.path().join("stage");
+        std::fs::create_dir_all(&共享目錄).unwrap();
+        std::fs::create_dir_all(&用戶目錄).unwrap();
+
+        // 僅在 shared_data_dir 中放置基礎 default.yaml, 用戶目錄只放補丁 default.custom.yaml
+        std::fs::write(
+            共享目錄.join("default.yaml"),
+            "config_version: '1.0'\nmenu:\n  page_size: 5\nschema_list: []\n",
+        )
+        .unwrap();
+        std::fs::write(
+            用戶目錄.join("default.custom.yaml"),
+            "patch:\n  menu/page_size: 9\n",
+        )
+        .unwrap();
+
+        assert_ok!(設置引擎共享與構建參數(&共享目錄, &用戶目錄, &整備目錄));
+        assert_ok!(製備輸入法固件());
+
+        let 編譯結果 = assert_ok!(read_to_string(整備目錄.join("build/default.yaml")));
+        assert!(
+            編譯結果.contains("page_size: 9"),
+            "應以 shared_data_dir 爲基礎並套用 user_data_dir 補丁, 實際內容:\n{}",
+            編譯結果
         );
     }
 }
