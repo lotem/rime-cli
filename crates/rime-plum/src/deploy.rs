@@ -68,6 +68,16 @@ pub fn 部署輸入法固件(整備場地: &Path, 目標場地: &Path) -> anyhow
         );
     }
 
+    let 整備規範 = fs::canonicalize(整備場地).unwrap_or_else(|_| 整備場地.to_path_buf());
+    let 目標規範 = fs::canonicalize(目標場地).unwrap_or_else(|_| 目標場地.to_path_buf());
+    if 整備規範 == 目標規範 {
+        log::info!(
+            "整備區與部署目標爲同一目錄 ({}), 無需複製文件; 若使用桌面輸入法前端, 請在前端觸發重新部署以生效",
+            目標場地.display()
+        );
+        return Ok(());
+    }
+
     let 統計 = 部署複製目錄(整備場地, 目標場地, true)?;
     if 統計.更新文件數 == 0 {
         log::info!("部署目標已是最新, 未動任何文件: {}", 目標場地.display());
@@ -160,5 +170,19 @@ mod tests {
             "installation_id: real-user-id\n"
         );
         assert!(!目標場地.join("sync").exists());
+    }
+
+    #[test]
+    fn 測試部署輸入法固件_整備與目標同目錄安全退讓() {
+        let 臨時場地 = tempfile::tempdir().unwrap();
+        let 前端目錄 = 臨時場地.path().join("Rime");
+        fs::create_dir_all(&前端目錄).unwrap();
+        fs::write(前端目錄.join("default.custom.yaml"), "patch: {}\n").unwrap();
+
+        assert_ok!(部署輸入法固件(&前端目錄, &前端目錄));
+        assert_eq!(
+            fs::read_to_string(前端目錄.join("default.custom.yaml")).unwrap(),
+            "patch: {}\n"
+        );
     }
 }

@@ -72,6 +72,11 @@ flowchart LR
 顯式 TARGET_DIR (--target-dir) > RIME_FRONTEND (--frontend) > <RIME_WORKSPACE>/target
 ```
 
+當未顯式指定 `TARGET_DIR` 且啓用了 `--frontend` / `RIME_FRONTEND` (或配置檔中的 `frontend`) 時, 爲與現有桌面輸入法前端自身的部署流程與手寫補丁 (`*.custom.yaml`) 無縫兼容, 未顯式指定的 `SOURCE_DIR` 與 `STAGING_DIR` 會一併聯動至前端 [用戶文件夾] (`DOWNLOAD_DIR` 仍保留在 `<RIME_WORKSPACE>/pkg` 供跨前端共享):
+- `rime install --frontend <name>` 直接將配方源碼 (排除 `*.custom.yaml`) 與運行時資源 (`opencc/`, `lua/`, `rime.lua`, `*.gram`) 裝入前端 [用戶文件夾], 安裝後由前端觸發重新部署即可生效.
+- 當 `STAGING_DIR` 與 `TARGET_DIR` 指向同一目錄時, `rime deploy` 自動安全退讓並提示在前端觸發重新部署.
+- 若需離線四場地完全隔離構建 (如移動端或 CI 打包), 不指定 `--frontend` 或顯式指定 `--target-dir` / `--source-dir` / `--staging-dir` 即可.
+
 支持自動探測 (`--frontend auto`) 或顯式指定 6 種本地輸入法前端:
 - `squirrel`: macOS 鼠須管 (`~/Library/Rime`)
 - `weasel`: Windows 小狼毫 (讀取註冊表 `RimeUserDir`, 回退 `%APPDATA%\Rime`)

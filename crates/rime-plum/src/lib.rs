@@ -162,6 +162,27 @@ impl 工作場地 {
 
         Ok((self.工作區.join("target"), None))
     }
+
+    /// 當未顯式指定 `TARGET_DIR` 且啓用了 `--frontend` / `RIME_FRONTEND` 時,
+    /// 將未顯式指定的 `SOURCE_DIR` 與 `STAGING_DIR` 一併聯動至前端用戶目錄 (`DOWNLOAD_DIR` 仍留在工作區 `pkg/`).
+    /// 若已顯式指定 `TARGET_DIR` 或未啓用前端, 則原樣保持四場地隔離佈局.
+    pub fn 套用前端場地(
+        &self,
+        源碼已顯式: bool,
+        整備已顯式: bool,
+    ) -> anyhow::Result<(Self, Option<前端類型>)> {
+        let (目標目錄, 命中前端) = self.解析部署目標()?;
+        let mut 結果 = self.clone();
+        if 命中前端.is_some() {
+            if !源碼已顯式 {
+                結果.源碼場地 = 目標目錄.clone();
+            }
+            if !整備已顯式 {
+                結果.整備場地 = 目標目錄;
+            }
+        }
+        Ok((結果, 命中前端))
+    }
 }
 
 impl Default for 工作場地 {
@@ -218,5 +239,31 @@ mod tests {
 
         // 4. 非法前端名稱應報錯
         assert_err!(測試場地(None, Some("nonexistent-ime")).解析部署目標());
+    }
+
+    #[test]
+    fn 測試前端聯動源碼與整備場地及顯式覆蓋優先級() {
+        // 1. 僅指定前端 (squirrel): SOURCE_DIR 與 STAGING_DIR 均聯動至前端用戶目錄, DOWNLOAD_DIR 留在 pkg/
+        let 基礎 = 測試場地(None, Some("squirrel"));
+        let (聯動後, 前端) = assert_ok!(基礎.套用前端場地(false, false));
+        assert_eq!(前端, Some(前端類型::鼠須管));
+        let (預期前端目錄, _) = assert_ok!(基礎.解析部署目標());
+        assert_eq!(聯動後.下載場地, PathBuf::from("/tmp/rime-ws/pkg"));
+        assert_eq!(聯動後.源碼場地, 預期前端目錄);
+        assert_eq!(聯動後.整備場地, 預期前端目錄);
+
+        // 2. 顯式指定 SOURCE_DIR 或 STAGING_DIR 時不被前端聯動覆蓋
+        let mut 帶顯式 = 基礎.clone();
+        帶顯式.源碼場地 = PathBuf::from("/custom/src");
+        let (部分聯動, _) = assert_ok!(帶顯式.套用前端場地(true, false));
+        assert_eq!(部分聯動.源碼場地, PathBuf::from("/custom/src"));
+        assert_eq!(部分聯動.整備場地, 預期前端目錄);
+
+        // 3. 顯式指定 TARGET_DIR 時忽略 --frontend, 維持四場地隔離
+        let 顯式目標 = 測試場地(Some(PathBuf::from("/custom/target")), Some("squirrel"));
+        let (隔離後, 隔離前端) = assert_ok!(顯式目標.套用前端場地(false, false));
+        assert_eq!(隔離前端, None);
+        assert_eq!(隔離後.源碼場地, PathBuf::from("/tmp/rime-ws/src"));
+        assert_eq!(隔離後.整備場地, PathBuf::from("/tmp/rime-ws/stage"));
     }
 }
