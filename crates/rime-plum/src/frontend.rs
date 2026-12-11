@@ -113,6 +113,82 @@ pub fn 探測全部前端() -> Vec<前端信息> {
     按平台探測全部前端(目標平台::當前(), &環境)
 }
 
+/// 爲指定輸入法前端構造原生重新部署命令 (若該前端無通用外部 CLI 則返回 `None`)
+fn 構造前端部署命令(類型: 前端類型, env: &系統環境) -> Option<(PathBuf, Vec<&'static str>)> {
+    match 類型 {
+        前端類型::鼠須管 => {
+            if env.squirrel_app_exists {
+                Some((
+                    PathBuf::from("/Library/Input Methods/Squirrel.app/Contents/MacOS/Squirrel"),
+                    vec!["--reload"],
+                ))
+            } else {
+                None
+            }
+        }
+        前端類型::小狼毫 => env
+            .weasel_root
+            .as_ref()
+            .map(|root| (root.join("WeaselDeployer.exe"), vec!["/deploy"])),
+        前端類型::Fcitx5Rime => Some((PathBuf::from("fcitx5-remote"), vec!["-r"])),
+        前端類型::FcitxRime => Some((PathBuf::from("fcitx-remote"), vec!["-r"])),
+        前端類型::IbusRime | 前端類型::EmacsRime => None,
+    }
+}
+
+/// 在就地部署模式下喚起輸入法前端自身的重新部署/重載程序.
+/// 返回 `Ok(true)` 表示已成功觸發前端命令; 返回 `Ok(false)` 表示該前端需手動觸發 (並已輸出友好指引).
+pub fn 觸發前端重新部署(類型: 前端類型) -> anyhow::Result<bool> {
+    let 環境 = 系統環境::從當前系統();
+    let Some((程序, 參數)) = 構造前端部署命令(類型, &環境) else {
+        match 類型 {
+            前端類型::EmacsRime => {
+                log::info!("請在 Emacs 中執行 `M-x rime-deploy` 以使新配置生效");
+            }
+            _ => {
+                log::info!("請在輸入法前端 [{}] 菜單中點擊 [重新部署] 以使新配置生效", 類型);
+            }
+        }
+        return Ok(false);
+    };
+
+    log::info!(
+        "正在觸發前端 [{}] 重新部署: {} {}",
+        類型,
+        程序.display(),
+        參數.join(" ")
+    );
+    match Command::new(&程序).args(&參數).status() {
+        Ok(status) if status.success() => {
+            log::info!("已觸發前端 [{}] 重新部署", 類型);
+            Ok(true)
+        }
+        Ok(status) => {
+            bail!(
+                "觸發前端 [{}] 重新部署失敗 (退出碼: {:?}): {} {}",
+                類型,
+                status.code(),
+                程序.display(),
+                參數.join(" ")
+            );
+        }
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+            log::warn!(
+                "找不到前端部署命令 ({}), 請在 [{}] 菜單中手動點擊 [重新部署]",
+                程序.display(),
+                類型
+            );
+            Ok(false)
+        }
+        Err(e) => Err(anyhow!(
+            "無法啓動前端 [{}] 部署命令 ({}): {}",
+            類型,
+            程序.display(),
+            e
+        )),
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum 目標平台 {
     MacOS,
@@ -722,5 +798,38 @@ mod tests {
             &linux_env
         ));
         assert_eq!(f5.共享目錄, Some(linux_shared));
+    }
+
+    #[test]
+    fn 測試各前端原生重新部署命令構造() {
+        let tmp = tempfile::tempdir().unwrap();
+        let weasel_root = tmp.path().join("Weasel");
+        let env = 系統環境 {
+            squirrel_app_exists: true,
+            weasel_root: Some(weasel_root.clone()),
+            ..Default::default()
+        };
+
+        assert_eq!(
+            構造前端部署命令(前端類型::鼠須管, &env),
+            Some((
+                PathBuf::from("/Library/Input Methods/Squirrel.app/Contents/MacOS/Squirrel"),
+                vec!["--reload"],
+            ))
+        );
+        assert_eq!(
+            構造前端部署命令(前端類型::小狼毫, &env),
+            Some((weasel_root.join("WeaselDeployer.exe"), vec!["/deploy"]))
+        );
+        assert_eq!(
+            構造前端部署命令(前端類型::Fcitx5Rime, &env),
+            Some((PathBuf::from("fcitx5-remote"), vec!["-r"]))
+        );
+        assert_eq!(
+            構造前端部署命令(前端類型::FcitxRime, &env),
+            Some((PathBuf::from("fcitx-remote"), vec!["-r"]))
+        );
+        assert_eq!(構造前端部署命令(前端類型::IbusRime, &env), None);
+        assert_eq!(構造前端部署命令(前端類型::EmacsRime, &env), None);
     }
 }

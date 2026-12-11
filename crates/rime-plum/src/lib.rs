@@ -48,7 +48,9 @@ pub use deploy::部署輸入法固件;
 pub use download::{
     下載參數, 下載進度, 下載進度回調, 下載配方包, 下載階段, 檢出倉庫分支
 };
-pub use frontend::{前端信息, 前端選擇, 前端類型, 探測全部前端, 解析前端};
+pub use frontend::{
+    前端信息, 前端選擇, 前端類型, 探測全部前端, 解析前端, 觸發前端重新部署,
+};
 pub use install::{
     寫入保護, 安裝指紋表, 安裝統計, 安裝配方, 從目錄安全安裝配方, 從目錄安裝配方,
     按規則安全安裝配方, 按規則安裝配方,
@@ -146,6 +148,15 @@ impl 工作場地 {
             .as_deref()
             .filter(|p| !p.as_os_str().is_empty())
             .unwrap_or(&self.源碼場地)
+    }
+
+    /// 判斷當前是否處於就地部署佈局 (`整備場地` 與 `目標場地` 指向同一目錄)
+    pub fn 是就地部署(&self, 目標場地: &Path) -> bool {
+        let 整備規範 = std::fs::canonicalize(&self.整備場地)
+            .unwrap_or_else(|_| self.整備場地.clone());
+        let 目標規範 =
+            std::fs::canonicalize(目標場地).unwrap_or_else(|_| 目標場地.to_path_buf());
+        整備規範 == 目標規範
     }
 
     /// 按優先級解析最終部署目標: 顯式 TARGET_DIR > RIME_FRONTEND > `<RIME_WORKSPACE>/target`

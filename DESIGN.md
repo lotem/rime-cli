@@ -73,9 +73,9 @@ flowchart LR
 ```
 
 當未顯式指定 `TARGET_DIR` 且啓用了 `--frontend` / `RIME_FRONTEND` (或配置檔中的 `frontend`) 時, 系統進入 **[就地部署]** 模式, 與現有桌面輸入法前端自身的部署流程與手寫補丁 (`*.custom.yaml`) 無縫兼容:
-- 未顯式指定的 `SOURCE_DIR` 與 `STAGING_DIR` 一併聯動至前端 [用戶文件夾] (`DOWNLOAD_DIR` 仍保留在 `<RIME_WORKSPACE>/pkg` 供跨前端共享).
-- `rime install --frontend <name>` 直接將配方源碼 (排除 `*.custom.yaml`) 與運行時資源 (`opencc/`, `lua/`, `rime.lua`, `*.gram`) 裝入前端 [用戶文件夾], 安裝後由前端觸發重新部署即可生效.
-- 當 `STAGING_DIR` 與 `TARGET_DIR` 指向同一目錄時, `rime deploy` 自動安全退讓並提示在前端觸發重新部署.
+- 未顯式指定的 `SOURCE_DIR` 與 `STAGING_DIR` 一併聯動至前端 [用戶文件夾] (`DOWNLOAD_DIR` 仍保留在 `<RIME_WORKSPACE>/pkg` 供跨前端共享); 同時自動探測前端軟件的共享數據目錄 (`SHARED_DATA_DIR`, 如鼠須管 `SharedSupport`, 小狼毫 `WeaselRoot\data`, Linux `/usr/share/rime-data`), 在調用 `librime` (`build` / `add` / `patch`) 時作爲 `RimeTraits.shared_data_dir` 後備源碼目錄.
+- `rime install --frontend <name>` 直接將配方源碼 (排除 `*.custom.yaml`) 與運行時資源 (`opencc/`, `lua/`, `rime.lua`, `*.gram`) 裝入前端 [用戶文件夾].
+- `rime deploy --frontend <name>` 與 `rime install --frontend <name> --deploy` 在 [就地部署] 下自動喚起前端自身的重新部署程序 (如 `Squirrel --reload`, `WeaselDeployer.exe /deploy`, `fcitx5-remote -r`, `fcitx-remote -r`; 無通用 CLI 的前端則輸出手動部署提示), 避免與運行中的前端爭搶 `build/*.bin` 文件鎖.
 - 若需 [離線部署] (四場地完全隔離構建, 如移動端或 CI 打包), 不指定 `--frontend` 或顯式指定 `--target-dir` / `--source-dir` / `--staging-dir` 即可.
 
 支持自動探測 (`--frontend auto`) 或顯式指定 6 種本地輸入法前端:
