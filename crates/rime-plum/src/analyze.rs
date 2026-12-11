@@ -315,10 +315,23 @@ impl 名錄資產索引 {
         Self::從名錄與緩存構建(名錄, None)
     }
 
-    /// 從生效的 `配方名錄` 構建資產反向索引, 並對已緩存在 `下載場地` (`pkg/`) 中的名錄倉庫
-    /// 執行實時掃描以刷新其資產清單 (解決靜態 `provides` 留空或滯後於上游改動的問題)
+    /// 從生效的 `配方名錄` 構建資產反向索引, 並對已緩存在 `下載場地` (`pkg/`) 中的單分支名錄倉庫
+    /// 執行實時掃描以刷新其資產清單 (解決靜態 `provides` 留空或滯後於上游改動的問題;
+    /// 若多個名錄條目共享同一遠端倉庫的不同分支, 則直接沿用各條目各自聲明的 `provides` 以免工作樹衝突)
     pub fn 從名錄與緩存構建(名錄: &配方名錄, 下載場地: Option<&Path>) -> Self {
         let mut 索引 = Self::default();
+
+        // 統計每個 (方家, 名字) 倉庫在名錄中被多少個條目引用, 識別同倉多分支條目
+        let mut 倉庫條目計數: BTreeMap<(String, String), usize> = BTreeMap::new();
+        for 條目 in 名錄.recipes.values() {
+            if let Some(源) = 條目.source.as_deref() {
+                if let Ok(名片) = 源.parse::<配方名片>() {
+                    *倉庫條目計數
+                        .entry((名片.方家, 名片.名字))
+                        .or_insert(0) += 1;
+                }
+            }
+        }
 
         for (標識, 條目) in &名錄.recipes {
             let 含必填參數 = 條目.params.values().any(|p| p.required);
@@ -328,10 +341,18 @@ impl 名錄資產索引 {
                 標識.clone()
             };
 
-            // 若該名錄條目對應的倉庫已在本地 pkg/ 緩存, 優先以本地真實文件掃描結果刷新其資產表
+            // 若該名錄條目對應的單分支倉庫已在本地 pkg/ 緩存, 優先以本地真實文件掃描結果刷新其資產表
             let 本地掃描資產: Option<BTreeSet<資產標識>> = 下載場地.and_then(|pkg_dir| {
                 let 源 = 條目.source.as_deref()?;
                 let 名片: 配方名片 = 源.parse().ok()?;
+                let 多分支共用 = 倉庫條目計數
+                    .get(&(名片.方家.clone(), 名片.名字.clone()))
+                    .copied()
+                    .unwrap_or(0)
+                    > 1;
+                if 多分支共用 {
+                    return None;
+                }
                 let 本地目錄 = 配方包 {
                     配方: 名片,
                     倉庫域名: None,
@@ -1130,7 +1151,7 @@ source = "acme/rime-foo-bar"
     }
 
     #[test]
-    fn 測試帶必填參數配方不靜默無參納入() {
+    fn 測試帶必填參數配方不靜默無參納入與語言模型數據包唯一命中() {
         let 臨時 = tempfile::tempdir().unwrap();
         fs::write(
             臨時.path().join("gram_user.schema.yaml"),
@@ -1143,13 +1164,26 @@ grammar:
         )
         .unwrap();
 
-        let 名錄 = 配方名錄::內置默認();
-        let 報告 = assert_ok!(分析目錄依賴(臨時.path(), &名錄));
-        // `:octagram` 有必填參數 schema, 不得標記爲無參唯一命中
-        assert!(!報告.可自主解析());
+        // 1. 內置名錄已將 octagram-hant 拆爲獨立無參數據包, 可直接唯一命中
+        let 內置名錄 = 配方名錄::內置默認();
+        let 內置報告 = assert_ok!(分析目錄依賴(臨時.path(), &內置名錄));
+        assert!(內置報告.可自主解析());
+        assert_eq!(內置報告.唯一命中配方列表(), vec!["octagram-hant"]);
+
+        // 2. 若名錄中僅有帶必填參數的配方提供該資產, 絕不靜默無參納入
+        let 帶參名錄 = assert_ok!(配方名錄::從文本解析(
+            r#"
+[recipes.param-only]
+provides = ["gram:zh-hant-t-essay-bgw"]
+[recipes.param-only.params]
+schema = { required = true }
+"#
+        ));
+        let 帶參報告 = assert_ok!(分析目錄依賴(臨時.path(), &帶參名錄));
+        assert!(!帶參報告.可自主解析());
         assert_eq!(
-            報告.外部依賴[0].解析狀態,
-            依賴解析狀態::約定猜測(vec![":octagram".into()])
+            帶參報告.外部依賴[0].解析狀態,
+            依賴解析狀態::約定猜測(vec![":param-only".into()])
         );
     }
 

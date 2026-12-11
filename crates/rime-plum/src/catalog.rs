@@ -297,7 +297,10 @@ pub fn 整理名錄條目(
         if let Some(條目) = 名錄.recipes.get(去冒號) {
             let 基準 = 名錄候選項::從名錄條目(去冒號, 條目, BTreeMap::new());
             校驗預填參數(&基準.調用引用, 條目, &顯式預填)?;
-            if 條目.source.is_none() && !條目.dependencies.is_empty() && 顯式預填.is_empty()
+            if 條目.source.is_none()
+                && 條目.params.is_empty()
+                && !條目.dependencies.is_empty()
+                && 顯式預填.is_empty()
             {
                 let mut 有序成員 = Vec::new();
                 let mut 已訪問 = HashSet::new();
@@ -453,9 +456,8 @@ fn 準備倉庫目錄用於名錄掃描(
     if !本地倉庫.is_dir() {
         return Ok(None);
     }
-    if !選項.不下載 {
-        檢出倉庫分支(&本地倉庫, 包.倉庫分支())?;
-    }
+    // 檢出對應分支屬於純本地 Git 操作 (帶髒工作區防呆), 確保 --no-download 下同倉多分支條目也能掃描各自資產
+    檢出倉庫分支(&本地倉庫, 包.倉庫分支())?;
     Ok(Some(本地倉庫))
 }
 
