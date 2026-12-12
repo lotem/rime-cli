@@ -4,7 +4,8 @@ use librime_sys::{
     RimeTraits,
 };
 use std::ffi::{CStr, CString};
-use std::path::Path;
+use std::path::{Path, PathBuf};
+use yaml_rust2::{Yaml, YamlLoader};
 
 #[cfg(test)]
 pub fn 設置引擎啓動參數(工作場地: &Path) -> anyhow::Result<()> {
@@ -156,8 +157,169 @@ pub fn 測試輸入法固件(整備場地: &Path, 衆方案: &[String]) -> anyho
     Ok(())
 }
 
+fn 獲取引擎用戶目錄() -> anyhow::Result<PathBuf> {
+    let mut 緩衝 = vec![0u8; 4096];
+    rime_api_call!(
+        get_user_data_dir_s,
+        緩衝.as_mut_ptr() as *mut std::ffi::c_char,
+        緩衝.len()
+    );
+    let 路徑 = unsafe { CStr::from_ptr(緩衝.as_ptr() as *const std::ffi::c_char) }
+        .to_str()
+        .map_err(|e| anyhow!("用戶數據目錄路徑非有效 UTF-8: {}", e))?;
+    if 路徑.is_empty() {
+        bail!("引擎用戶數據目錄尚未初始化");
+    }
+    Ok(PathBuf::from(路徑))
+}
+
+struct 自定義補丁引用狀態 {
+    內聯引用: Option<String>,
+    已有頂層補丁列表: bool,
+    頂層補丁引用列表: Vec<String>,
+}
+
+fn 讀取自定義補丁引用狀態(自定義文件: &Path) -> 自定義補丁引用狀態 {
+    let mut 狀態 = 自定義補丁引用狀態 {
+        內聯引用: None,
+        已有頂層補丁列表: false,
+        頂層補丁引用列表: Vec::new(),
+    };
+    let Ok(文本) = std::fs::read_to_string(自定義文件) else {
+        return 狀態;
+    };
+    let Ok(文檔列表) = YamlLoader::load_from_str(&文本) else {
+        return 狀態;
+    };
+    let Some(Yaml::Hash(根映射)) = 文檔列表.first() else {
+        return 狀態;
+    };
+
+    if let Some(Yaml::Hash(補丁映射)) = 根映射.get(&Yaml::String("patch".to_owned())) {
+        if let Some(Yaml::String(引用)) = 補丁映射.get(&Yaml::String("__include".to_owned()))
+        {
+            狀態.內聯引用 = Some(引用.clone());
+        }
+    }
+
+    if let Some(Yaml::Array(補丁列表)) = 根映射.get(&Yaml::String("__patch".to_owned())) {
+        狀態.已有頂層補丁列表 = !補丁列表.is_empty();
+        for 項 in 補丁列表 {
+            if let Yaml::Hash(項映射) = 項 {
+                if let Some(Yaml::Hash(追加映射)) = 項映射.get(&Yaml::String("patch/+".to_owned()))
+                {
+                    if let Some(Yaml::String(引用)) =
+                        追加映射.get(&Yaml::String("__include".to_owned()))
+                    {
+                        狀態.頂層補丁引用列表.push(引用.clone());
+                    }
+                }
+            }
+        }
+    }
+
+    狀態
+}
+
+fn 構造追加補丁條目節點(引用: &str) -> anyhow::Result<RimeConfig> {
+    let 轉義引用 = 引用.replace('\\', "\\\\").replace('"', "\\\"");
+    let 條目文本 = format!("\"patch/+\": {{ __include: \"{}\" }}\n", 轉義引用);
+    let 條目文本〇 = CString::new(條目文本)?;
+    let mut 節點: RimeConfig = rime_struct_new!();
+    if rime_api_call!(config_load_string, &mut 節點, 條目文本〇.as_ptr()) == 0 {
+        bail!("無效的補丁引用 YAML: {}", 引用);
+    }
+    Ok(節點)
+}
+
+fn 追加頂層補丁引用(
+    自定義配置名: &str,
+    清理內聯引用: bool,
+    待追加引用: &[&str],
+) -> anyhow::Result<()> {
+    rime_api_call!(deployer_initialize, std::ptr::null_mut());
+    let 執行結果 = (|| -> anyhow::Result<()> {
+        let mut 自定義配置: RimeConfig = rime_struct_new!();
+        let 配置名〇 = CString::new(自定義配置名)?;
+        if rime_api_call!(user_config_open, 配置名〇.as_ptr(), &mut 自定義配置) == 0 {
+            bail!("無法打開用戶自定義配置: {}", 自定義配置名);
+        }
+
+        let 操作結果 = (|| -> anyhow::Result<()> {
+            if 清理內聯引用 {
+                let 內聯紐〇 = CString::new("patch/__include")?;
+                rime_api_call!(config_clear, &mut 自定義配置, 內聯紐〇.as_ptr());
+            }
+            let 追加紐〇 = CString::new("__patch/@next")?;
+            for 引用 in 待追加引用 {
+                let mut 條目 = 構造追加補丁條目節點(引用)?;
+                let 寫入結果 = rime_api_call!(
+                    config_set_item,
+                    &mut 自定義配置,
+                    追加紐〇.as_ptr(),
+                    &mut 條目
+                );
+                rime_api_call!(config_close, &mut 條目);
+                if 寫入結果 == 0 {
+                    bail!("無法向 {} 追加 __patch 條目: {}", 自定義配置名, 引用);
+                }
+            }
+            Ok(())
+        })();
+
+        rime_api_call!(config_close, &mut 自定義配置);
+        操作結果
+    })();
+    rime_api_call!(finalize);
+    執行結果
+}
+
+/// 漸進升級處理 `patch/__include` 類外部補丁引用:
+/// - 首次寫入保持直觀的 `patch: { __include: <引用> }`;
+/// - 重複寫入相同引用時冪等跳過;
+/// - 疊加第二個及以上不同引用時, 自動升級爲頂層 `__patch:` 列表 (`- "patch/+": { __include: <引用> }`),
+///   兼顧單補丁可讀性與多補丁組合能力.
+///
+/// 返回 `Ok(true)` 表示已處理完畢, `Ok(false)` 表示應走常規 `levers` 單紐寫入流程.
+fn 嘗試漸進寫入外部補丁引用(目標配置: &str, 值: &str) -> anyhow::Result<bool> {
+    let 新引用 = 值.trim();
+    if 新引用.is_empty() {
+        return Ok(false);
+    }
+    let 基名 = 目標配置.strip_suffix(".schema").unwrap_or(目標配置);
+    let 自定義配置名 = format!("{基名}.custom");
+    let 用戶目錄 = 獲取引擎用戶目錄()?;
+    let 自定義文件 = 用戶目錄.join(format!("{自定義配置名}.yaml"));
+    let 狀態 = 讀取自定義補丁引用狀態(&自定義文件);
+
+    if 狀態.內聯引用.as_deref() == Some(新引用)
+        || 狀態.頂層補丁引用列表.iter().any(|項| 項 == 新引用)
+    {
+        log::info!("補丁已存在, 跳過重複寫入. {目標配置}:/__include = {新引用}");
+        return Ok(true);
+    }
+
+    if !狀態.已有頂層補丁列表 {
+        if let Some(舊引用) = 狀態.內聯引用 {
+            追加頂層補丁引用(&自定義配置名, true, &[&舊引用, 新引用])?;
+            log::info!("補丁已漸進升級爲 __patch 列表. {目標配置} += {新引用}");
+            return Ok(true);
+        }
+        // 尚無 __include 也無頂層 __patch 列表: 走常規 levers 寫出最簡潔的 patch/__include
+        return Ok(false);
+    }
+
+    追加頂層補丁引用(&自定義配置名, false, &[新引用])?;
+    log::info!("已追加補丁引用. {目標配置}:/__patch += {新引用}");
+    Ok(true)
+}
+
 pub fn 配置補丁(目標配置: &str, 紐: &str, 值: &str) -> anyhow::Result<()> {
     log::debug!("配置補丁: {目標配置}:/{紐} = {值}");
+
+    if 紐 == "__include" && 嘗試漸進寫入外部補丁引用(目標配置, 值)? {
+        return Ok(());
+    }
 
     let 目標配置〇 = CString::new(目標配置)?;
     let 紐〇 = CString::new(紐)?;
@@ -717,6 +879,163 @@ translator:
         assert!(
             !編譯結果.contains("grammar:\n  grammar:"),
             "不應出現多餘的 grammar 嵌套, 實際內容:\n{}",
+            編譯結果
+        );
+    }
+
+    #[test]
+    fn 測試外部補丁漸進升級與多配方疊加與冪等去重() {
+        let _佔用 = 佔用引擎機位.write().unwrap();
+        let tmp = tempfile::tempdir().unwrap();
+        let 源碼目錄 = tmp.path().join("src");
+        let 整備目錄 = tmp.path().join("stage");
+        std::fs::create_dir_all(&源碼目錄).unwrap();
+
+        std::fs::write(
+            源碼目錄.join("default.yaml"),
+            "config_version: '1.0'\nschema_list:\n  - schema: demo\n",
+        )
+        .unwrap();
+        std::fs::write(
+            源碼目錄.join("grammar.yaml"),
+            "hant:\n  grammar:\n    language: zh-hant-t-essay-bgw\n  translator/contextual_suggestions: true\n",
+        )
+        .unwrap();
+        std::fs::write(
+            源碼目錄.join("emoji_suggestion.yaml"),
+            "patch:\n  switches/@next:\n    name: emoji_suggestion\n    reset: 1\n",
+        )
+        .unwrap();
+        std::fs::write(
+            源碼目錄.join("extra_patch.yaml"),
+            "patch:\n  speller/auto_select: true\n",
+        )
+        .unwrap();
+        std::fs::write(
+            源碼目錄.join("demo.dict.yaml"),
+            "---\nname: demo\nversion: '1.0'\nsort: by_weight\n...\n測\tce\t1\n",
+        )
+        .unwrap();
+        std::fs::write(
+            源碼目錄.join("demo.schema.yaml"),
+            "schema:\n  schema_id: demo\n  name: 測試\nswitches:\n  - name: ascii_mode\ntranslator:\n  dictionary: demo\n",
+        )
+        .unwrap();
+
+        assert_ok!(設置引擎共享與構建參數(
+            &源碼目錄,
+            &源碼目錄,
+            &整備目錄
+        ));
+        let 自定義路徑 = 源碼目錄.join("demo.custom.yaml");
+
+        // 1. 首次寫入單個 __include: 應保持最簡潔的 patch/__include, 不產生 __patch 列表
+        assert_ok!(配置補丁("demo.schema", "__include", "grammar:/hant"));
+        let 首次內容 = assert_ok!(read_to_string(&自定義路徑));
+        assert!(
+            首次內容.contains("__include: \"grammar:/hant\"") && !首次內容.contains("__patch:"),
+            "單補丁應保持簡潔 patch/__include, 實際內容:\n{}",
+            首次內容
+        );
+
+        // 2. 重複寫入同一引用: 冪等跳過, 不應升級爲 __patch 列表
+        assert_ok!(配置補丁("demo.schema", "__include", "grammar:/hant"));
+        let 重複後內容 = assert_ok!(read_to_string(&自定義路徑));
+        assert!(
+            !重複後內容.contains("__patch:"),
+            "重複寫入同一引用不應觸發升級, 實際內容:\n{}",
+            重複後內容
+        );
+
+        // 3. 寫入第二個不同引用: 觸發漸進升級, 遷移原有引用並追加新引用 (此時 patch: 無其他自定義紐)
+        assert_ok!(配置補丁(
+            "demo.schema",
+            "__include",
+            "emoji_suggestion:/patch"
+        ));
+        let 升級後內容 = assert_ok!(read_to_string(&自定義路徑));
+        assert!(
+            升級後內容.contains("__patch:")
+                && 升級後內容.contains("grammar:/hant")
+                && 升級後內容.contains("emoji_suggestion:/patch"),
+            "應升級爲包含兩項引用的 __patch 列表, 實際內容:\n{}",
+            升級後內容
+        );
+
+        // 4. 升級後再重複寫入已有引用: 冪等去重
+        assert_ok!(配置補丁("demo.schema", "__include", "grammar:/hant"));
+        assert_ok!(配置補丁(
+            "demo.schema",
+            "__include",
+            "emoji_suggestion:/patch"
+        ));
+        let 去重後內容 = assert_ok!(read_to_string(&自定義路徑));
+        assert_eq!(
+            去重後內容.matches("grammar:/hant").count(),
+            1,
+            "重複寫入不應重複追加 grammar:/hant:\n{}",
+            去重後內容
+        );
+        assert_eq!(
+            去重後內容.matches("emoji_suggestion:/patch").count(),
+            1,
+            "重複寫入不應重複追加 emoji_suggestion:/patch:\n{}",
+            去重後內容
+        );
+
+        // 5. 追加第三個不同引用, 並疊加一個普通單紐補丁 (測試與 levers 共存)
+        assert_ok!(配置補丁(
+            "demo.schema",
+            "__include",
+            "extra_patch:/patch"
+        ));
+        assert_ok!(配置補丁("demo.schema", "menu/page_size", "9"));
+        let 最終自定義 = assert_ok!(read_to_string(&自定義路徑));
+        assert!(
+            最終自定義.contains("grammar:/hant")
+                && 最終自定義.contains("emoji_suggestion:/patch")
+                && 最終自定義.contains("extra_patch:/patch")
+                && 最終自定義.contains("\"menu/page_size\": 9"),
+            "三項外部補丁與普通單紐補丁應全部共存, 實際內容:\n{}",
+            最終自定義
+        );
+
+        // 6. 交由真實 librime 編譯, 驗證所有補丁同時生效且原方案字段完整保留
+        assert_ok!(製備輸入法固件());
+        let 編譯結果 = assert_ok!(read_to_string(整備目錄.join("build/demo.schema.yaml")));
+        assert!(
+            編譯結果.contains("schema_id: demo"),
+            "應保留 schema_id:\n{}",
+            編譯結果
+        );
+        assert!(
+            編譯結果.contains("dictionary: demo"),
+            "應保留 translator/dictionary:\n{}",
+            編譯結果
+        );
+        assert!(
+            編譯結果.contains("grammar:\n  language: \"zh-hant-t-essay-bgw\""),
+            "應展開 grammar/language:\n{}",
+            編譯結果
+        );
+        assert!(
+            編譯結果.contains("contextual_suggestions: true"),
+            "應展開 translator/contextual_suggestions:\n{}",
+            編譯結果
+        );
+        assert!(
+            編譯結果.contains("name: emoji_suggestion"),
+            "應展開 emoji_suggestion 開關:\n{}",
+            編譯結果
+        );
+        assert!(
+            編譯結果.contains("auto_select: true"),
+            "應展開 extra_patch 的 speller/auto_select:\n{}",
+            編譯結果
+        );
+        assert!(
+            編譯結果.contains("page_size: 9"),
+            "應展開普通單紐補丁 menu/page_size:\n{}",
             編譯結果
         );
     }
