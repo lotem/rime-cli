@@ -644,4 +644,80 @@ sort: by_weight
             編譯結果
         );
     }
+
+    #[test]
+    fn 測試八股文語法補丁展開無多餘嵌套() {
+        let _佔用 = 佔用引擎機位.write().unwrap();
+        let tmp = tempfile::tempdir().unwrap();
+        let 源碼目錄 = tmp.path().join("src");
+        let 整備目錄 = tmp.path().join("stage");
+        std::fs::create_dir_all(&源碼目錄).unwrap();
+
+        std::fs::write(
+            源碼目錄.join("default.yaml"),
+            "config_version: '1.0'\nschema_list:\n  - schema: demo\n",
+        )
+        .unwrap();
+        std::fs::write(
+            源碼目錄.join("grammar.yaml"),
+            r#"hant:
+  grammar:
+    language: zh-hant-t-essay-bgw
+  translator/contextual_suggestions: true
+  translator/max_homophones: 7
+  translator/max_homographs: 7
+"#,
+        )
+        .unwrap();
+        std::fs::write(
+            源碼目錄.join("demo.dict.yaml"),
+            "---\nname: demo\nversion: '1.0'\nsort: by_weight\n...\n測\tce\t1\n",
+        )
+        .unwrap();
+        std::fs::write(
+            源碼目錄.join("demo.schema.yaml"),
+            r#"schema:
+  schema_id: demo
+  name: 測試方案
+translator:
+  dictionary: demo
+"#,
+        )
+        .unwrap();
+
+        assert_ok!(設置引擎共享與構建參數(
+            &源碼目錄,
+            &源碼目錄,
+            &整備目錄
+        ));
+        assert_ok!(配置補丁("demo.schema", "__include", "grammar:/hant"));
+        assert_ok!(製備輸入法固件());
+
+        let 編譯結果 = assert_ok!(read_to_string(整備目錄.join("build/demo.schema.yaml")));
+        assert!(
+            編譯結果.contains("schema_id: demo"),
+            "應保留既有 schema 節點, 實際內容:\n{}",
+            編譯結果
+        );
+        assert!(
+            編譯結果.contains("dictionary: demo"),
+            "應保留既有 translator/dictionary, 實際內容:\n{}",
+            編譯結果
+        );
+        assert!(
+            編譯結果.contains("grammar:\n  language: \"zh-hant-t-essay-bgw\""),
+            "應展開頂層 grammar/language, 實際內容:\n{}",
+            編譯結果
+        );
+        assert!(
+            編譯結果.contains("contextual_suggestions: true"),
+            "應展開 translator/contextual_suggestions, 實際內容:\n{}",
+            編譯結果
+        );
+        assert!(
+            !編譯結果.contains("grammar:\n  grammar:"),
+            "不應出現多餘的 grammar 嵌套, 實際內容:\n{}",
+            編譯結果
+        );
+    }
 }

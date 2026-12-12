@@ -1262,9 +1262,9 @@ steps = [
                 "install lotem/rime-override",
                 "install lotem/rime-octagram-data",
                 "install lotem/rime-octagram-data@hant",
-                "patch luna_pinyin grammar {__include: grammar:/hant}",
+                "patch luna_pinyin __include grammar:/hant",
                 "install lotem/rime-octagram-data@hans",
-                "patch terra_pinyin grammar {__include: grammar:/hans}",
+                "patch terra_pinyin __include grammar:/hans",
                 "add luna_pinyin terra_pinyin",
                 "patch default menu/page_size 9",
                 "select luna_pinyin",
@@ -2065,7 +2065,7 @@ variant = { default = "hans", values = ["hant", "hans"] }
                 "install iDvel/rime-ice",
                 "install lotem/rime-octagram-data",
                 "install lotem/rime-octagram-data@hant",
-                "patch rime_ice grammar {__include: grammar:/hant}",
+                "patch rime_ice __include grammar:/hant",
                 "install iDvel/rime-ice",
             ]
         );
