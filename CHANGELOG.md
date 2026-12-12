@@ -1,3 +1,17 @@
+## [0.2.1] - 2026-12-12
+
+### 🚀 Features
+
+- 新增 外部補丁引用支持漸進升級爲頂層 __patch 列表以兼顧可讀性與組合力
+
+### 🐛 Bug Fixes
+
+- 修復 :octagram 補丁改用 patch/__include 避免多嵌一層 grammar
+
+### ⚙️ Miscellaneous Tasks
+
+- Git-cliff 配置, 匹配中文關鍵字
+
 ## [0.2.0] - 2026-12-11
 
 ### ⚙️ Miscellaneous Tasks

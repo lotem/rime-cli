@@ -1536,7 +1536,7 @@ dependencies = [
 
 [[package]]
 name = "rime-cli"
-version = "0.2.0"
+version = "0.2.1"
 dependencies = [
  "anyhow",
  "claims",
@@ -1559,7 +1559,7 @@ dependencies = [
 
 [[package]]
 name = "rime-plum"
-version = "0.2.0"
+version = "0.2.1"
 dependencies = [
  "anyhow",
  "claims",
