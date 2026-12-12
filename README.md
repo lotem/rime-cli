@@ -2,7 +2,7 @@
 
 Rime 輸入法配方管理器與數據構建工具, 集成 `librime` 編譯, 補丁與測試能力, 幫助輸入方案作者與用家以配方爲單位創作, 分發, 離線構建並安全部署 Rime 配置.
 
-本倉庫以 Cargo Workspace 提供純庫包 (`rime-plum`, 位於 [crates/rime-plum](crates/rime-plum)) 與命令行包 (`rime-cli`, 二進制名 `rime`), 可作爲圖形配置程序或 CI 流水線的後端, 並與未來的 `rime` 核心引擎庫無衝突並存. 完整架構設計與工作區管線詳見 [DESIGN.md](DESIGN.md).
+本倉庫以 Cargo Workspace 提供純庫包 (`rime-plum`, 位於 [crates/rime-plum](crates/rime-plum)) 與命令行包 (`rime-cli`, 二進制名 `rime`), 可作爲圖形配置程序或 CI 流水線的後端, 並與未來的 `rime` 核心引擎庫無衝突並存. 完整架構設計與工作區管線詳見 [DESIGN.md](DESIGN.md); `recipe.toml`, `catalog.toml`, `config.toml` 等 TOML 文件格式與選項詳見 [docs/formats.md](docs/formats.md).
 
 ## 安裝
 
