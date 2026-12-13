@@ -175,7 +175,7 @@ steps = [
   rime install prelude emoji:customize schema=luna_pinyin :octagram schema=luna_pinyin variant=hans
   cd my-rime && rime install variant=hans
   ```
-- **TOML (`dependencies` 與 `steps`)**: 統一支持字符串簡寫或結構化表 `{ recipe = "...", params = { ... } }`, 並在展開時替換 `{param}` 佔位符 (兼容 YAML 行內映射 `{__include: grammar:/{variant}}`).
+- **TOML (`dependencies` 與 `steps`)**: 統一支持字符串簡寫或結構化表 `{ recipe = "...", params = { ... } }`, 並在展開時替換 `{param}` 佔位符 (兼容 YAML 行內映射 `{__include: grammar:/{variant}}`). 完整 TOML 格式與選項詳見 [docs/formats.md](docs/formats.md).
 
 ### 5. YAML 靜態依賴分析與免 `recipe.toml` 安裝
 

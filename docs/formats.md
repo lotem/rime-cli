@@ -119,7 +119,7 @@
    - `config`: 目標配置名 (不含 `.yaml`, 如 `"default"`, `"luna_pinyin"`, `"luna_pinyin.schema"`).
    - `key`: 補丁節點路徑 (如 `"menu/page_size"`, `"switches/@0/reset"`, 或 `"__include"`).
    - `value`: 合法 YAML 片段字符串 (如 `"9"`, `"true"`, `"[a, b]"`, `"grammar:/{variant}"`).
-   - **成套補丁漸進升級**: 當 `key = "__include"` 時, 首次寫入保持最簡潔的 `patch: { __include: "<引用>" }`; 重複寫入相同引用時冪等跳過; 疊加第二個及以上不同外部補丁引用時, 自動升級爲頂層 `__patch:` 列表 (`- "patch/+": { __include: "<引用>" }`), 同時保留既有 `patch:` 單紐補丁.
+   - **成套補丁頂層追加**: 當 `key = "__include"` 時, 一律以頂層 `__patch:` 列表 (`- "patch/+": { __include: "<引用>" }`) 追加, 不改動用家自己的 `patch:` 映射 (避免 `patch/__include` 改變用家既有 `/+` 追加條目的執行語義), 天然支持多配方疊加與冪等去重; 若文件遺留舊版 `patch/__include`, 亦會一併無損遷移.
 5. **選擇當前輸入方案** (對應 `rime select`, 寫入目標目錄 `user.yaml` 的 `var/previously_selected_schema`):
    ```toml
    [[steps]]
