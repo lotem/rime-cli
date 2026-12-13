@@ -39,6 +39,62 @@ description = "運行 rime 命令行工具 (例如: cargo make run list)"
 command = "cargo"
 args = ["run", "--", "${@}"]
 
+[tasks.bump]
+description = "一鍵升級版本: git-cliff 計算版本號 -> 更新 Cargo.toml / Cargo.lock / CHANGELOG.md -> 生成發佈提交 (例如: cargo make bump [patch|minor|major|0.3.0])"
+script = '''
+set -euo pipefail
+
+if ! command -v git-cliff >/dev/null 2>&1; then
+  echo "錯誤: 找不到 git-cliff, 請先安裝 (cargo install git-cliff)" >&2
+  exit 1
+fi
+
+if ! git diff --quiet || ! git diff --cached --quiet; then
+  echo "錯誤: 工作區存在未提交改動, 請先提交或暫存後再升級版本" >&2
+  exit 1
+fi
+
+BUMP_ARG="${1:-}"
+case "$BUMP_ARG" in
+  "")
+    NEXT_TAG="$(git-cliff --bumped-version)"
+    ;;
+  major|minor|patch|auto)
+    NEXT_TAG="$(git-cliff --bumped-version --bump "$BUMP_ARG")"
+    ;;
+  *)
+    NEXT_TAG="v${BUMP_ARG#v}"
+    ;;
+esac
+NEXT_VER="${NEXT_TAG#v}"
+
+if git rev-parse -q --verify "refs/tags/${NEXT_TAG}" >/dev/null; then
+  echo "錯誤: 標籤 ${NEXT_TAG} 已存在" >&2
+  exit 1
+fi
+
+echo "升級版本至 ${NEXT_TAG} (${NEXT_VER})..."
+
+# 1. 更新根 Cargo.toml 中的 workspace.package.version 與內部 crate 依賴版本
+perl -i -0777 -pe "s/(\[workspace\.package\][^\[]*?version\s*=\s*\")[^\"]+(\")/\${1}${NEXT_VER}\${2}/s" Cargo.toml
+perl -i -pe "s/(rime-plum\s*=\s*\{\s*version\s*=\s*\")[^\"]+(\",\s*path\s*=\s*\"crates\/rime-plum\")/\${1}${NEXT_VER}\${2}/" Cargo.toml
+
+# 2. 更新 Cargo.lock (僅刷新工作區成員版本, 不變動外部依賴)
+cargo update --workspace
+
+# 3. 追加新版變更日誌至 CHANGELOG.md
+git-cliff --unreleased --tag "${NEXT_TAG}" --prepend CHANGELOG.md
+
+# 4. 生成發佈提交
+git add Cargo.toml Cargo.lock CHANGELOG.md
+git commit -m "chore(release): ${NEXT_TAG} :tada:"
+
+echo ""
+echo "已完成版本升級提交: chore(release): ${NEXT_TAG} :tada:"
+echo "檢查無誤後可打標籤並推送:"
+echo "  git tag ${NEXT_TAG} && git push && git push origin ${NEXT_TAG}"
+'''
+
 [tasks.pre-build]
 description = "編譯前的預處理 -- 安裝 Linux 系統依賴或觸發 Mac/Windows 的 librime 下載"
 linux_alias = "pre-build-linux"
