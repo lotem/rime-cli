@@ -80,6 +80,19 @@ jobs:
     permissions:
       contents: write
     steps:
+      - name: Checkout code
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Install git-cliff
+        uses: taiki-e/install-action@v2
+        with:
+          tool: git-cliff
+
+      - name: Generate release notes
+        run: git-cliff --latest --strip header --output RELEASE_NOTES.md
+
       - name: Download release artifacts
         uses: actions/download-artifact@v4
         with:
@@ -89,7 +102,8 @@ jobs:
       - name: Create GitHub Release
         uses: softprops/action-gh-release@v2
         with:
-          generate_release_notes: true
+          body_path: RELEASE_NOTES.md
+          generate_release_notes: false
           files: |
             dist/rime-cli-Linux.tar.gz
             dist/rime-cli-macOS.tar.gz
