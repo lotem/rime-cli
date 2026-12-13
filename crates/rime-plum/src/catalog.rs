@@ -615,8 +615,9 @@ pub fn 向名錄收錄配方(
             .with_context(|| format!("解析 TOML 文檔樹失敗: {}", 名錄路徑.display()))?;
         (doc, 名錄)
     } else {
-        let 初始原文 = "# Rime 配方名錄 (由 `rime catalog add` 創建)\n";
-        let doc: DocumentMut = 初始原文.parse().expect("初始 TOML 有效");
+        let mut doc = DocumentMut::new();
+        doc.decor_mut()
+            .set_prefix("# Rime 配方名錄 (由 `rime catalog add` 創建)\n\n");
         (doc, 配方名錄::default())
     };
 
@@ -1030,5 +1031,28 @@ __patch:
                 ..Default::default()
             }
         ));
+
+        // 首次新建名錄文件時, 檔案頭註釋應位於頂部而非文件末尾
+        let 新建名錄路徑 = tmp.path().join("fresh_catalog.toml");
+        let 新建結果 = assert_ok!(向名錄收錄配方(
+            &新建名錄路徑,
+            "lotem/rime-combo-jyutping",
+            None,
+            None,
+            &下載場地,
+            &同步名錄選項 {
+                不下載: true,
+                白跑: false,
+                僅檢查: false,
+                ..Default::default()
+            }
+        ));
+        assert!(
+            新建結果.更新後原文.starts_with(
+                "# Rime 配方名錄 (由 `rime catalog add` 創建)\n\n[recipes.combo-jyutping]\n"
+            ),
+            "新建名錄時頭註釋應位於最頂部, 實際內容:\n{}",
+            新建結果.更新後原文
+        );
     }
 }
