@@ -1,3 +1,15 @@
+## [0.3.0] - 2026-12-14
+
+### 🚀 Features
+
+- 支持引用社區配方名錄 形如 rime/plum:community.toml
+- 新增全局參數 --catalog 臨時附加配方名錄
+- 新增配方名錄 (catalog.toml) 頂層可選欄位 includes
+
+### ⚙️ Miscellaneous Tasks
+
+- *(cliff)* 提交記錄匹配關鍵詞 支持 解決
+
 ## [0.2.2] - 2026-12-13
 
 ### 🐛 Bug Fixes
