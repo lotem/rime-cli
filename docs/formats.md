@@ -238,12 +238,12 @@ select = "combo_pinyin"
 可使用內置子命令無損維護 `catalog.toml` (基於 `toml_edit`, 保留手寫註釋與條目順序):
 ```bash
 # 刷新既有 catalog.toml 中各條目的 provides 資產索引
-rime catalog sync --catalog ./catalog.toml
-rime catalog sync --catalog ./catalog.toml --no-download --dry-run
-rime catalog sync --catalog ./catalog.toml --check
+rime catalog sync ./catalog.toml
+rime catalog sync ./catalog.toml --no-download --dry-run
+rime catalog sync ./catalog.toml --check
 
 # 自動掃描倉庫並新增一條 [recipes.<id>] 條目 (推導名稱, 依賴與 provides)
-rime catalog add --catalog ./catalog.toml lotem/rime-combo-jyutping
+rime catalog add -o ./catalog.toml lotem/rime-combo-jyutping
 ```
 
 ### 5. `catalog.toml` 示例

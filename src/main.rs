@@ -184,6 +184,15 @@ impl 下載選項 {
 struct 命令行參數 {
     #[structopt(flatten)]
     場地: 場地參數,
+    /// 臨時附加配方名錄 (可多次指定; 支持本地 .toml/目錄, 遠端倉庫如 rime/plum 或 rime/plum:community.toml)
+    #[structopt(
+        short = "c",
+        long = "catalog",
+        value_name = "CATALOG",
+        number_of_values = 1,
+        global = true
+    )]
+    附加名錄: Vec<String>,
     /// 靜默模式, 僅輸出錯誤日誌
     #[structopt(short = "q", long = "quiet", global = true)]
     靜默: bool,
@@ -223,9 +232,9 @@ enum 名錄子命令 {
         /// 自定義中文顯示名稱 (默認嘗試從首個 *.schema.yaml 讀取)
         #[structopt(long = "name")]
         name: Option<String>,
-        /// 目標 catalog.toml 路徑 (默認當前目錄 catalog.toml)
-        #[structopt(short = "c", long = "catalog", default_value = "catalog.toml")]
-        catalog: PathBuf,
+        /// 目標 catalog.toml 輸出路徑 (默認當前目錄 catalog.toml)
+        #[structopt(short = "o", long = "output", default_value = "catalog.toml")]
+        output: PathBuf,
         /// 跳過下載, 僅掃描本地緩存倉庫
         #[structopt(long = "no-download")]
         不下載: bool,
@@ -411,6 +420,49 @@ fn 輸出環境信息(場地: &工作場地, vars: &[String]) -> anyhow::Result<
     Ok(())
 }
 
+fn 規範化命令行名錄引用(原始: &str, 當前目錄: Option<&std::path::Path>) -> String {
+    let 文本 = 原始.trim();
+    let Some(目錄) = 當前目錄 else {
+        return 文本.to_string();
+    };
+    let bytes = 文本.as_bytes();
+    let 起始偏移 = if bytes.len() >= 3
+        && bytes[0].is_ascii_alphabetic()
+        && bytes[1] == b':'
+        && (bytes[2] == b'/' || bytes[2] == b'\\')
+    {
+        2
+    } else {
+        0
+    };
+    let (主體, 後綴) = match 文本[起始偏移..].find(':') {
+        Some(相對位置) => {
+            let 位置 = 起始偏移 + 相對位置;
+            (文本[..位置].trim(), Some(&文本[位置..]))
+        }
+        None => (文本, None),
+    };
+    let 展開主體 = 展開家目錄(std::path::Path::new(主體));
+    if !展開主體.is_relative() {
+        return 文本.to_string();
+    }
+    let 顯式相對 = 主體 == "."
+        || 主體 == ".."
+        || 主體.starts_with("./")
+        || 主體.starts_with(".\\")
+        || 主體.starts_with("../")
+        || 主體.starts_with("..\\");
+    let 候選路徑 = 目錄.join(&展開主體);
+    if 顯式相對 || 候選路徑.exists() || (後綴.is_none() && 主體.ends_with(".toml")) {
+        match 後綴 {
+            Some(s) => format!("{}{}", 候選路徑.display(), s),
+            None => 候選路徑.display().to_string(),
+        }
+    } else {
+        文本.to_string()
+    }
+}
+
 fn main() -> anyhow::Result<()> {
     let 參數 = 命令行參數::from_args();
     if 參數.靜默 && 參數.詳細 > 0 {
@@ -420,7 +472,15 @@ fn main() -> anyhow::Result<()> {
     log::debug!("參數: {:?}", 參數);
     let 顯式標記 = 參數.場地.顯式標記();
     let 基礎場地 = 工作場地::from(&參數.場地);
-    let 工作區配置 = 工作區配置::從工作區載入(&基礎場地.工作區)?;
+    let mut 工作區配置 = 工作區配置::從工作區載入(&基礎場地.工作區)?;
+    if !參數.附加名錄.is_empty() {
+        let 當前目錄 = std::env::current_dir().ok();
+        for 來源 in &參數.附加名錄 {
+            工作區配置
+                .catalogs
+                .push(規範化命令行名錄引用(來源, 當前目錄.as_deref()));
+        }
+    }
     let 選中配置檔 = 工作區配置.選取配置檔(參數.場地.配置檔.as_deref())?;
     let 源碼已顯式 = 顯式標記.源碼場地
         || 選中配置檔
@@ -516,7 +576,7 @@ fn main() -> anyhow::Result<()> {
                 source,
                 id,
                 name,
-                catalog,
+                output,
                 不下載,
                 白跑,
                 下載選項,
@@ -528,7 +588,7 @@ fn main() -> anyhow::Result<()> {
                     下載參數: 下載選項.轉爲下載參數(參數.靜默),
                 };
                 let 結果 = 向名錄收錄配方(
-                    &catalog,
+                    &output,
                     &source,
                     id.as_deref(),
                     name.as_deref(),
@@ -552,7 +612,7 @@ fn main() -> anyhow::Result<()> {
                     log::info!(
                         "已收錄配方 [{}] 至 {} (來源: {}, 依賴: {}, 資產: {} 項)",
                         結果.標識,
-                        catalog.display(),
+                        output.display(),
                         結果.來源,
                         if 結果.依賴列表.is_empty() {
                             "無".to_string()
@@ -759,9 +819,10 @@ fn main() -> anyhow::Result<()> {
         }
         子命令::List { 詳情, keywords } => {
             let 當前目錄 = std::env::current_dir().ok();
+            let 無顯式名錄 = 參數.附加名錄.is_empty();
             let 選項 = 處方執行選項 {
-                不下載: true,
-                白跑: true,
+                不下載: 無顯式名錄,
+                白跑: 無顯式名錄,
                 本地配方目錄: 當前目錄,
                 ..Default::default()
             };
@@ -851,4 +912,49 @@ fn main() -> anyhow::Result<()> {
     }
 
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn 測試全局名錄參數與收錄輸出參數無衝突() {
+        let 參數 = 命令行參數::from_iter_safe([
+            "rime",
+            "-c",
+            "rime/plum:community.toml",
+            "list",
+            ":community",
+        ])
+        .unwrap();
+        assert_eq!(參數.附加名錄, vec!["rime/plum:community.toml"]);
+
+        let 參數2 = 命令行參數::from_iter_safe([
+            "rime",
+            "-c",
+            "rime/plum",
+            "-c",
+            "rime/plum:community.toml",
+            "catalog",
+            "add",
+            "lotem/rime-combo-jyutping",
+            "-o",
+            "my.toml",
+        ])
+        .unwrap();
+        assert_eq!(
+            參數2.附加名錄,
+            vec!["rime/plum", "rime/plum:community.toml"]
+        );
+        match 參數2.命令 {
+            子命令::Catalog {
+                子命令: 名錄子命令::Add { source, output, .. },
+            } => {
+                assert_eq!(source, "lotem/rime-combo-jyutping");
+                assert_eq!(output, PathBuf::from("my.toml"));
+            }
+            其他 => panic!("預期 catalog add, 實際: {:?}", 其他),
+        }
+    }
 }
