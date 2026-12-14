@@ -61,8 +61,8 @@ protect_breaking_commits = false
 # Assigns commits to groups.
 # Optionally sets the commit's scope and can decide to exclude commits from further processing.
 commit_parsers = [
-    { message = "^feat|^新增", group = "<!-- 0 -->🚀 Features" },
-    { message = "^fix|^修復", group = "<!-- 1 -->🐛 Bug Fixes" },
+    { message = "^feat|^新增|^支持", group = "<!-- 0 -->🚀 Features" },
+    { message = "^fix|^修復|^解決", group = "<!-- 1 -->🐛 Bug Fixes" },
     { message = "^doc|^文檔", group = "<!-- 3 -->📚 Documentation" },
     { message = "^perf|^優化", group = "<!-- 4 -->⚡ Performance" },
     { message = "^refactor|^重構", group = "<!-- 2 -->🚜 Refactor" },
