@@ -14,8 +14,8 @@ use crate::install::{
     安裝指紋表, 安裝統計, 寫入保護, 從目錄安全安裝配方, 按規則安全安裝配方
 };
 use crate::manifest::{
-    安裝規則, 展開佔位符, 工作區配置, 是本地路徑引用, 處方步驟, 補丁定義, 配方名錄, 配方引用,
-    配方說明, 配方調用,
+    安裝規則, 展開佔位符, 工作區配置, 是本地路徑引用, 處方步驟, 補丁定義, 跳過盤符前綴偏移,
+    配方名錄, 配方引用, 配方說明, 配方調用,
 };
 use crate::package::配方包;
 use crate::recipe::配方名片;
@@ -144,6 +144,64 @@ pub fn 載入工作區名錄(
     Ok(名錄)
 }
 
+/// 拆分名錄來源字符串: 支持 `<倉庫或目錄>:<相對路徑.toml>` (如 `rime/plum:community.toml`,
+/// `rime/plum@dev:catalogs/community.toml`, `../plum:community.toml`);
+/// 須顯式以 `.toml` 結尾以區別於倉庫子配方引用 (如 `rime/plum:extra`);
+/// 未帶冒號時返回 `(原來源, None)` 以走默認 `catalog.toml` 或本地單文件解析.
+fn 拆分名錄來源(原始: &str) -> anyhow::Result<(&str, Option<PathBuf>)> {
+    let 文本 = 原始.trim();
+    if 文本.is_empty() {
+        bail!("配方名錄來源不能爲空");
+    }
+    let 起始偏移 = 跳過盤符前綴偏移(文本);
+    let Some(相對位置) = 文本[起始偏移..].find(':') else {
+        return Ok((文本, None));
+    };
+    let 冒號位置 = 起始偏移 + 相對位置;
+    let 倉庫 = 文本[..冒號位置].trim();
+    let 文件段 = 文本[冒號位置 + 1..].trim();
+    if 倉庫.is_empty() {
+        bail!(
+            "無效的名錄引用 [{}]: 冒號前缺少名錄倉庫或目錄路徑 (例如 rime/plum:community.toml)",
+            原始
+        );
+    }
+    if 文件段.is_empty() {
+        bail!(
+            "無效的名錄引用 [{}]: 冒號後缺少名錄文件名 (例如 rime/plum:community.toml)",
+            原始
+        );
+    }
+    if !文件段.ends_with(".toml") {
+        bail!(
+            "無效的名錄引用 [{}]: 倉庫內命名名錄須以 `.toml` 結尾 (例如 {}:{}.toml)",
+            原始,
+            倉庫,
+            文件段
+        );
+    }
+    if 文件段.contains(':') || 文件段.contains('\\') {
+        bail!("無效的名錄文件名 [{}]: 不得包含反斜槓或額外冒號", 原始);
+    }
+    if 文件段.starts_with('/') || 文件段.ends_with('/') {
+        bail!(
+            "無效的名錄文件名 [{}]: 必須使用倉庫內相對路徑 (不得以 `/` 開頭或結尾)",
+            原始
+        );
+    }
+    let mut 路徑 = PathBuf::new();
+    for 段 in 文件段.split('/') {
+        if 段.is_empty() || 段 == "." || 段 == ".." {
+            bail!(
+                "無效的名錄文件名 [{}]: 不得包含空路徑段, `.` 或父目錄引用 `..`",
+                原始
+            );
+        }
+        路徑.push(段);
+    }
+    Ok((倉庫, Some(路徑)))
+}
+
 fn 載入單條配方名錄(
     來源: &str,
     基準目錄: Option<&Path>,
@@ -152,30 +210,45 @@ fn 載入單條配方名錄(
     選項: &處方執行選項,
     已同步倉庫: &mut HashSet<(String, String)>,
 ) -> anyhow::Result<Option<配方名錄>> {
-    let 展開路徑 = 展開家目錄(Path::new(來源.trim()));
+    let (目標來源, 倉庫內名錄文件) = 拆分名錄來源(來源)?;
+    let 目標名錄相對路徑 = 倉庫內名錄文件
+        .as_deref()
+        .unwrap_or_else(|| Path::new("catalog.toml"));
+
+    let 展開路徑 = 展開家目錄(Path::new(目標來源));
     let 本地候選 = match 基準目錄 {
         Some(基準) if 展開路徑.is_relative() => 基準.join(&展開路徑),
         _ => 展開路徑,
     };
-    if 來源.ends_with(".toml") || 本地候選.is_file() {
+    if 倉庫內名錄文件.is_none() && (目標來源.ends_with(".toml") || 本地候選.is_file())
+    {
         let 附加名錄 = 配方名錄::從文件讀取(&本地候選)?;
         log::debug!("載入本地配方名錄: {}", 本地候選.display());
         return Ok(Some(附加名錄));
     }
-    if 是本地路徑引用(來源) || 本地候選.is_dir() {
-        let 名錄路徑 = 本地候選.join("catalog.toml");
-        let 附加名錄 = 配方名錄::從文件讀取(&名錄路徑)
-            .with_context(|| format!("本地目錄 {} 缺少有效的 catalog.toml", 本地候選.display()))?;
+    if 是本地路徑引用(目標來源) || 本地候選.is_dir() {
+        let 名錄路徑 = 本地候選.join(目標名錄相對路徑);
+        let 附加名錄 = 配方名錄::從文件讀取(&名錄路徑).with_context(|| {
+            format!(
+                "本地目錄 {} 缺少有效的 {}",
+                本地候選.display(),
+                目標名錄相對路徑.display()
+            )
+        })?;
         log::debug!("載入本地目錄中的配方名錄: {}", 名錄路徑.display());
         return Ok(Some(附加名錄));
     }
 
-    let 名片 = match 解析倉庫來源(當前名錄, 來源, 基準目錄)? {
+    let 名片 = match 解析倉庫來源(當前名錄, 目標來源, 基準目錄)? {
         安裝源::配方名片(名片) => 名片,
         安裝源::本地目錄(目錄路徑) => {
-            let 名錄文件 = 目錄路徑.join("catalog.toml");
+            let 名錄文件 = 目錄路徑.join(目標名錄相對路徑);
             let 附加名錄 = 配方名錄::從文件讀取(&名錄文件).with_context(|| {
-                format!("本地目錄 {} 缺少有效的 catalog.toml", 目錄路徑.display())
+                format!(
+                    "本地目錄 {} 缺少有效的 {}",
+                    目錄路徑.display(),
+                    目標名錄相對路徑.display()
+                )
             })?;
             log::debug!("載入本地目錄中的配方名錄: {}", 名錄文件.display());
             return Ok(Some(附加名錄));
@@ -208,9 +281,14 @@ fn 載入單條配方名錄(
     if !選項.白跑 {
         檢出倉庫分支(&本地倉庫, 包.倉庫分支())?;
     }
-    let 名錄路徑 = 本地倉庫.join("catalog.toml");
-    let 附加名錄 = 配方名錄::從文件讀取(&名錄路徑)
-        .with_context(|| format!("名錄倉庫 {} 缺少有效的 catalog.toml", 名片))?;
+    let 名錄路徑 = 本地倉庫.join(目標名錄相對路徑);
+    let 附加名錄 = 配方名錄::從文件讀取(&名錄路徑).with_context(|| {
+        format!(
+            "名錄倉庫 {} 缺少有效的 {}",
+            名片,
+            目標名錄相對路徑.display()
+        )
+    })?;
     log::debug!("載入倉庫配方名錄: {}", 名錄路徑.display());
     Ok(Some(附加名錄))
 }
@@ -2423,6 +2501,111 @@ provides = ["schema:base_old"]
         assert_eq!(
             同批動作,
             vec!["install acme/rime-base-kit", "install alice/my-rime"]
+        );
+    }
+
+    #[test]
+    fn 測試倉庫內命名配方名錄解析與載入() {
+        // 1. 語法拆分單元驗證: 須顯式以 .toml 結尾, 支持子路徑, Windows 盤符與防呆
+        let (倉, 文) = assert_ok!(拆分名錄來源("rime/plum:community.toml"));
+        assert_eq!(倉, "rime/plum");
+        assert_eq!(文, Some(PathBuf::from("community.toml")));
+
+        let (倉, 文) = assert_ok!(拆分名錄來源("rime/plum@dev:catalogs/extra.toml"));
+        assert_eq!(倉, "rime/plum@dev");
+        assert_eq!(文, Some(PathBuf::from("catalogs/extra.toml")));
+
+        let (倉, 文) = assert_ok!(拆分名錄來源("C:\\Users\\alice\\community.toml"));
+        assert_eq!(倉, "C:\\Users\\alice\\community.toml");
+        assert_eq!(文, None);
+
+        let (倉, 文) = assert_ok!(拆分名錄來源("C:\\Users\\alice\\plum:community.toml"));
+        assert_eq!(倉, "C:\\Users\\alice\\plum");
+        assert_eq!(文, Some(PathBuf::from("community.toml")));
+
+        // 省略 .toml 後綴會被拒絕, 避免與倉庫子配方引用 (如 rime/plum:extra) 混淆
+        assert_err!(拆分名錄來源("rime/plum:community"));
+        assert_err!(拆分名錄來源(":community.toml"));
+        assert_err!(拆分名錄來源("rime/plum:"));
+        assert_err!(拆分名錄來源("rime/plum:../evil.toml"));
+        assert_err!(拆分名錄來源("rime/plum:/abs.toml"));
+
+        // 2. 端到端載入: 同一倉庫同時載入默認 catalog.toml 與命名 community.toml (及子目錄 / 本地目錄形式)
+        let tmp = tempfile::tempdir().unwrap();
+        let 下載場地 = tmp.path().join("pkg");
+        let plum_dir = 下載場地.join("rime").join("plum");
+        fs::create_dir_all(plum_dir.join("sub")).unwrap();
+        fs::write(
+            plum_dir.join("catalog.toml"),
+            r#"
+[recipes.official-demo]
+name = "官方示例"
+source = "rime/rime-official-demo"
+"#,
+        )
+        .unwrap();
+        fs::write(
+            plum_dir.join("community.toml"),
+            r#"
+[recipes.ice]
+name = "霧凇拼音"
+source = "iDvel/rime-ice"
+"#,
+        )
+        .unwrap();
+        fs::write(
+            plum_dir.join("sub").join("extra.toml"),
+            r#"
+[recipes.sub-demo]
+name = "子目錄名錄示例"
+source = "acme/rime-sub-demo"
+"#,
+        )
+        .unwrap();
+
+        let 配置 = 工作區配置 {
+            catalogs: vec![
+                "rime/plum".into(),
+                "rime/plum:community.toml".into(),
+                "rime/plum:sub/extra.toml".into(),
+            ],
+            ..Default::default()
+        };
+        let 選項 = 處方執行選項 {
+            不下載: true,
+            白跑: false,
+            ..Default::default()
+        };
+        let 名錄 = assert_ok!(載入工作區名錄(
+            &配置,
+            Some(tmp.path()),
+            &下載場地,
+            &選項
+        ));
+        assert!(名錄.recipes.contains_key("official-demo"));
+        assert_eq!(
+            名錄.recipes["ice"].source.as_deref(),
+            Some("iDvel/rime-ice")
+        );
+        assert_eq!(
+            名錄.recipes["sub-demo"].source.as_deref(),
+            Some("acme/rime-sub-demo")
+        );
+
+        // 本地目錄同樣支持 `<本地目錄>:<文件名.toml>`
+        let 本地配置 = 工作區配置 {
+            catalogs: vec![format!("{}:community.toml", plum_dir.display())],
+            ..Default::default()
+        };
+        let 本地名錄 = assert_ok!(載入工作區名錄(
+            &本地配置,
+            Some(tmp.path()),
+            &下載場地,
+            &選項
+        ));
+        assert_eq!(
+            本地名錄.recipes["ice"].source.as_deref(),
+            Some("iDvel/rime-ice")
         );
     }
 }

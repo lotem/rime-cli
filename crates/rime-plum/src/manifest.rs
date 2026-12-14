@@ -22,7 +22,7 @@ lazy_static! {
         Regex::new(r"\{([A-Za-z0-9_\-\u{4E00}-\u{9FFF}]+)\}").expect("佔位符正則表達式有效");
 }
 
-fn 跳過盤符前綴偏移(文本: &str) -> usize {
+pub(crate) fn 跳過盤符前綴偏移(文本: &str) -> usize {
     let bytes = 文本.as_bytes();
     if bytes.len() >= 3
         && bytes[0].is_ascii_alphabetic()

@@ -282,7 +282,7 @@ patch = { config = "{schema}", key = "__include", value = "grammar:/{variant}" }
 
 | 欄位 | 類型 | 默認值 | 說明 |
 | --- | --- | --- | --- |
-| `catalogs` | `string[]` | `[]` | 本機默認附加的配方名錄列表 (支持本地 `.toml`/目錄路徑或遠端倉庫名片如 `"rime/plum"`, `"lotem/my-rime"`) |
+| `catalogs` | `string[]` | `[]` | 本機默認附加的配方名錄列表 (支持本地 `.toml`/目錄路徑, 遠端倉庫名片如 `"rime/plum"`, 以及倉庫內命名名錄 `<倉庫>:<相對路徑.toml>` 如 `"rime/plum:community.toml"`, 須顯式帶 `.toml` 後綴以區別於倉庫子配方) |
 | `profile` | `map<string, Profile>` | `{}` | 命名場地配置檔集合 (`[profile.<name>]`). 未傳 `--profile` 時自動套用 `[profile.default]` (若存在) |
 
 ### 2. `[profile.<name>]` 場地配置檔欄位
@@ -323,9 +323,10 @@ patch = { config = "{schema}", key = "__include", value = "grammar:/{variant}" }
 ### 5. `config.toml` 示例
 
 ```toml
-# 附加遠端官方名錄與個人擴充名錄
+# 附加遠端官方名錄, 社區名錄與個人擴充名錄
 catalogs = [
   "rime/plum",
+  "rime/plum:community.toml",
   "lotem/my-rime",
 ]
 
