@@ -580,6 +580,9 @@ impl 名錄配方項 {
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct 配方名錄 {
+    /// 可選的頂層子名錄引入列表 (如 `["./community.toml"]`, 載入時遞歸合併並自動去重防循環)
+    #[serde(default)]
+    pub includes: Vec<String>,
     #[serde(default)]
     pub recipes: IndexMap<String, 名錄配方項>,
 }

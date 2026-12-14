@@ -124,10 +124,17 @@ pub fn 載入工作區名錄(
     let mut 名錄 = 配方名錄::內置默認();
 
     let mut 已同步倉庫 = HashSet::new();
+    let mut 已訪問名錄 = HashSet::new();
     for 來源 in &配置.catalogs {
-        if let Some(附加名錄) =
-            載入單條配方名錄(來源, 工作區路徑, &名錄, 下載場地, 選項, &mut 已同步倉庫)?
-        {
+        if let Some(附加名錄) = 載入單條配方名錄(
+            來源,
+            工作區路徑,
+            &名錄,
+            下載場地,
+            選項,
+            &mut 已同步倉庫,
+            &mut 已訪問名錄,
+        )? {
             名錄.合併(附加名錄);
         }
     }
@@ -135,7 +142,14 @@ pub fn 載入工作區名錄(
     if let Some(ref 本地目錄) = 選項.本地配方目錄 {
         let 本地名錄文件 = 本地目錄.join("catalog.toml");
         if 本地名錄文件.is_file() {
-            let 附加名錄 = 配方名錄::從文件讀取(&本地名錄文件)?;
+            let 附加名錄 = 從文件載入並展開名錄(
+                &本地名錄文件,
+                &名錄,
+                下載場地,
+                選項,
+                &mut 已同步倉庫,
+                &mut 已訪問名錄,
+            )?;
             log::info!("載入當前目錄配方名錄: {}", 本地名錄文件.display());
             名錄.合併(附加名錄);
         }
@@ -202,6 +216,45 @@ fn 拆分名錄來源(原始: &str) -> anyhow::Result<(&str, Option<PathBuf>)> {
     Ok((倉庫, Some(路徑)))
 }
 
+fn 從文件載入並展開名錄(
+    名錄路徑: &Path,
+    當前名錄: &配方名錄,
+    下載場地: &Path,
+    選項: &處方執行選項,
+    已同步倉庫: &mut HashSet<(String, String)>,
+    已訪問名錄: &mut HashSet<PathBuf>,
+) -> anyhow::Result<配方名錄> {
+    let 正規路徑 = std::fs::canonicalize(名錄路徑).unwrap_or_else(|_| 名錄路徑.to_path_buf());
+    if !已訪問名錄.insert(正規路徑) {
+        log::debug!("跳過已載入的配方名錄 (去重/防循環): {}", 名錄路徑.display());
+        return Ok(配方名錄::default());
+    }
+
+    let 自身名錄 = 配方名錄::從文件讀取(名錄路徑)?;
+    if 自身名錄.includes.is_empty() {
+        return Ok(自身名錄);
+    }
+
+    let mut 結果 = 配方名錄::default();
+    let 基準目錄 = 名錄路徑.parent();
+    for 子來源 in &自身名錄.includes {
+        if let Some(子名錄) = 載入單條配方名錄(
+            子來源,
+            基準目錄,
+            當前名錄,
+            下載場地,
+            選項,
+            已同步倉庫,
+            已訪問名錄,
+        )? {
+            結果.合併(子名錄);
+        }
+    }
+    // 當前名錄自身條目覆蓋 includes 中同名條目
+    結果.合併(自身名錄);
+    Ok(結果)
+}
+
 fn 載入單條配方名錄(
     來源: &str,
     基準目錄: Option<&Path>,
@@ -209,6 +262,7 @@ fn 載入單條配方名錄(
     下載場地: &Path,
     選項: &處方執行選項,
     已同步倉庫: &mut HashSet<(String, String)>,
+    已訪問名錄: &mut HashSet<PathBuf>,
 ) -> anyhow::Result<Option<配方名錄>> {
     let (目標來源, 倉庫內名錄文件) = 拆分名錄來源(來源)?;
     let 目標名錄相對路徑 = 倉庫內名錄文件
@@ -222,13 +276,28 @@ fn 載入單條配方名錄(
     };
     if 倉庫內名錄文件.is_none() && (目標來源.ends_with(".toml") || 本地候選.is_file())
     {
-        let 附加名錄 = 配方名錄::從文件讀取(&本地候選)?;
+        let 附加名錄 = 從文件載入並展開名錄(
+            &本地候選,
+            當前名錄,
+            下載場地,
+            選項,
+            已同步倉庫,
+            已訪問名錄,
+        )?;
         log::debug!("載入本地配方名錄: {}", 本地候選.display());
         return Ok(Some(附加名錄));
     }
     if 是本地路徑引用(目標來源) || 本地候選.is_dir() {
         let 名錄路徑 = 本地候選.join(目標名錄相對路徑);
-        let 附加名錄 = 配方名錄::從文件讀取(&名錄路徑).with_context(|| {
+        let 附加名錄 = 從文件載入並展開名錄(
+            &名錄路徑,
+            當前名錄,
+            下載場地,
+            選項,
+            已同步倉庫,
+            已訪問名錄,
+        )
+        .with_context(|| {
             format!(
                 "本地目錄 {} 缺少有效的 {}",
                 本地候選.display(),
@@ -243,7 +312,15 @@ fn 載入單條配方名錄(
         安裝源::配方名片(名片) => 名片,
         安裝源::本地目錄(目錄路徑) => {
             let 名錄文件 = 目錄路徑.join(目標名錄相對路徑);
-            let 附加名錄 = 配方名錄::從文件讀取(&名錄文件).with_context(|| {
+            let 附加名錄 = 從文件載入並展開名錄(
+                &名錄文件,
+                當前名錄,
+                下載場地,
+                選項,
+                已同步倉庫,
+                已訪問名錄,
+            )
+            .with_context(|| {
                 format!(
                     "本地目錄 {} 缺少有效的 {}",
                     目錄路徑.display(),
@@ -282,13 +359,15 @@ fn 載入單條配方名錄(
         檢出倉庫分支(&本地倉庫, 包.倉庫分支())?;
     }
     let 名錄路徑 = 本地倉庫.join(目標名錄相對路徑);
-    let 附加名錄 = 配方名錄::從文件讀取(&名錄路徑).with_context(|| {
-        format!(
-            "名錄倉庫 {} 缺少有效的 {}",
-            名片,
-            目標名錄相對路徑.display()
-        )
-    })?;
+    let 附加名錄 =
+        從文件載入並展開名錄(&名錄路徑, 當前名錄, 下載場地, 選項, 已同步倉庫, 已訪問名錄)
+            .with_context(|| {
+                format!(
+                    "名錄倉庫 {} 缺少有效的 {}",
+                    名片,
+                    目標名錄相對路徑.display()
+                )
+            })?;
     log::debug!("載入倉庫配方名錄: {}", 名錄路徑.display());
     Ok(Some(附加名錄))
 }
@@ -1117,6 +1196,7 @@ impl 計劃展開器<'_> {
         let 作用域名錄: Cow<'_, 配方名錄> =
             if !說明.recipe.catalogs.is_empty() || 已解析.倉庫名錄.is_some() {
                 let mut 合併名錄 = 名錄.clone();
+                let mut 已訪問名錄 = HashSet::new();
                 for 名錄模板 in &說明.recipe.catalogs {
                     let 展開名錄 = 展開佔位符(名錄模板, &參數表)?;
                     if let Some(附加名錄) = 載入單條配方名錄(
@@ -1126,6 +1206,7 @@ impl 計劃展開器<'_> {
                         self.下載場地,
                         self.選項,
                         &mut self.已同步倉庫,
+                        &mut 已訪問名錄,
                     )? {
                         合併名錄.合併(附加名錄);
                     }
@@ -2607,5 +2688,75 @@ source = "acme/rime-sub-demo"
             本地名錄.recipes["ice"].source.as_deref(),
             Some("iDvel/rime-ice")
         );
+    }
+
+    #[test]
+    fn 測試名錄頂層includes遞歸展開與循環防護與同名覆蓋() {
+        let tmp = tempfile::tempdir().unwrap();
+        let 下載場地 = tmp.path().join("pkg");
+        let plum_dir = 下載場地.join("rime").join("plum");
+        let sub_dir = plum_dir.join("community");
+        fs::create_dir_all(&sub_dir).unwrap();
+
+        // 總入口 community.toml 引入兩個子名錄, 並覆蓋其中同名條目
+        fs::write(
+            plum_dir.join("community.toml"),
+            r#"
+includes = ["./community/chinese.toml", "./community/shape.toml"]
+
+[recipes.community]
+name = "社區配方集"
+dependencies = ["ice", "cangjie6"]
+
+[recipes.ice]
+name = "霧凇拼音 (入口覆蓋)"
+source = "iDvel/rime-ice"
+"#,
+        )
+        .unwrap();
+        // chinese.toml 刻意回指 ../community.toml 測試循環防護
+        fs::write(
+            sub_dir.join("chinese.toml"),
+            r#"
+includes = ["../community.toml"]
+
+[recipes.ice]
+name = "霧凇拼音 (子名錄原始)"
+source = "iDvel/rime-ice"
+provides = ["schema:rime_ice"]
+"#,
+        )
+        .unwrap();
+        fs::write(
+            sub_dir.join("shape.toml"),
+            r#"
+[recipes.cangjie6]
+name = "倉頡六代"
+source = "rime/rime-cangjie6"
+"#,
+        )
+        .unwrap();
+
+        let 配置 = 工作區配置 {
+            catalogs: vec!["rime/plum:community.toml".into()],
+            ..Default::default()
+        };
+        let 選項 = 處方執行選項 {
+            不下載: true,
+            白跑: false,
+            ..Default::default()
+        };
+        let 名錄 = assert_ok!(載入工作區名錄(
+            &配置,
+            Some(tmp.path()),
+            &下載場地,
+            &選項
+        ));
+        assert!(名錄.recipes.contains_key("community"));
+        assert!(名錄.recipes.contains_key("cangjie6"));
+        // 入口名錄覆蓋同名條目名稱, 且因相同 source 自動保留子名錄的 provides
+        let ice = &名錄.recipes["ice"];
+        assert_eq!(ice.name.as_deref(), Some("霧凇拼音 (入口覆蓋)"));
+        assert_eq!(ice.provides, vec!["schema:rime_ice"]);
     }
 }

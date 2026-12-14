@@ -190,7 +190,9 @@ select = "combo_pinyin"
 
 ## 二, 配方名錄 (`catalog.toml`)
 
-配方名錄用於集中登記配方條目, 元配方集合 (`:preset`, `:extra`, `:all` 等) 與資產索引 (`provides`). 頂層只允許 `[recipes]` 映射 (嚴格禁止寫入 `[profile.*]`).
+配方名錄用於集中登記配方條目, 元配方集合 (`:preset`, `:extra`, `:all` 等) 與資產索引 (`provides`). 頂層允許可選的 `includes` 與 `[recipes]` 映射 (嚴格禁止寫入 `[profile.*]`):
+
+- `includes` (`string[]`, 默認 `[]`): 可選的子名錄引入列表 (如 `includes = ["./community/chinese.toml", "./community/shape.toml"]`), 載入時相對當前名錄文件所在目錄遞歸合併並自動去重防循環; 當前名錄自身的 `[recipes]` 條目覆蓋 `includes` 中的同名條目. 適合將大型社區名錄按專題拆分成多個文件, 對外只暴露單一入口名錄.
 
 ### 1. `[recipes.<id>]` 條目欄位
 
