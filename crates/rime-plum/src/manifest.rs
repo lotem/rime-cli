@@ -893,6 +893,7 @@ fn 生成方案倉庫模板(
 id = {標識字面量}
 name = {標識字面量}
 {依賴段落}{未決註釋}
+{步驟註釋}
 # 按需精確控制編譯期源碼與運行時資源的分流規則 (省略時按默認約定自動分流)
 # [install]
 # source = ["*.schema.yaml", "*.dict.yaml"]
@@ -902,8 +903,7 @@ name = {標識字面量}
 # 供調用方傳入的參數 (如 `rime install <配方> schema=luna_pinyin`)
 # [params]
 # schema = {{ required = true, description = "目標輸入方案" }}
-
-{步驟註釋}"#
+"#
     )
 }
 
