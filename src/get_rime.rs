@@ -26,23 +26,80 @@ struct 版本信息 {
     附件清單: Vec<附件信息>,
 }
 
+// Windows 的 curl 會把 `FormatMessageA` 返回的本地代碼頁 (如 GBK) 系統錯誤文本
+// 原樣寫入錯誤緩衝; Rust 的 curl crate 以 UTF-8 解析時只能得到 U+FFFD 亂碼.
+// 這裏保留 ` (0xXXXXXXXX)` 錯誤碼並截掉後續本地化文本, 其餘非法字符一併移除.
+#[cfg(any(windows, test))]
+fn 清理額外信息(額外信息: &str) -> String {
+    let mut 結束位置 = 額外信息.len();
+    if let Some(位置) = 額外信息.find(") - ") {
+        let 前綴 = &額外信息[..=位置];
+        if let Some(左括號) = 前綴.rfind('(') {
+            let 錯誤碼 = &前綴[左括號 + 1..位置];
+            if let Some(十六進制) = 錯誤碼.strip_prefix("0x") {
+                if !十六進制.is_empty() && 十六進制.chars().all(|c| c.is_ascii_hexdigit()) {
+                    結束位置 = 位置 + 1;
+                }
+            }
+        }
+    }
+    額外信息[..結束位置]
+        .chars()
+        .filter(|c| *c != '\u{FFFD}')
+        .collect::<String>()
+        .trim_end()
+        .to_string()
+}
+
+fn 格式化網絡錯誤(錯誤: &curl::Error) -> String {
+    #[cfg(windows)]
+    {
+        let 基本描述 = format!("[{}] {}", 錯誤.code(), 錯誤.description());
+        match 錯誤.extra_description() {
+            Some(額外信息) => format!("{} ({})", 基本描述, 清理額外信息(額外信息)),
+            None => 基本描述,
+        }
+    }
+    #[cfg(not(windows))]
+    {
+        錯誤.to_string()
+    }
+}
+
+fn 網絡錯誤(錯誤: curl::Error) -> anyhow::Error {
+    anyhow::anyhow!(格式化網絡錯誤(&錯誤))
+}
+
 fn 構造請求客戶端(
     鏈接: &str,
     代理: Option<&str>,
     令牌: Option<&str>,
 ) -> anyhow::Result<Easy> {
     let mut 客戶端 = Easy::new();
-    客戶端.url(鏈接)?;
-    客戶端.follow_location(true)?;
-    客戶端.useragent(concat!("rime-cli/", env!("CARGO_PKG_VERSION")))?;
-    if let Some(代理地址) = 代理.filter(|s| !s.trim().is_empty()) {
-        客戶端.proxy(代理地址)?;
-    }
-    if let Some(token) = 令牌.filter(|s| !s.trim().is_empty()) {
-        let mut 請求頭 = List::new();
-        請求頭.append(&format!("Authorization: Bearer {}", token))?;
-        客戶端.http_headers(請求頭)?;
-    }
+    let mut 配置 = || -> Result<(), curl::Error> {
+        客戶端.url(鏈接)?;
+        客戶端.follow_location(true)?;
+        客戶端.useragent(concat!("rime-cli/", env!("CARGO_PKG_VERSION")))?;
+        // Windows 的 schannel 默認強制進行憑證撤銷檢查; 若 CRL/OCSP 服務器不可達,
+        // 連接會以 CRYPT_E_REVOCATION_OFFLINE 失敗. 改爲 best-effort: 離線時放行,
+        // 明確已撤銷的憑證仍會被拒絕.
+        #[cfg(windows)]
+        {
+            let mut 安全選項 = curl::easy::SslOpt::new();
+            安全選項.revoke_best_effort(true);
+            客戶端.ssl_options(&安全選項)?;
+        }
+        if let Some(代理地址) = 代理.filter(|s| !s.trim().is_empty()) {
+            客戶端.proxy(代理地址)?;
+        }
+        if let Some(token) = 令牌.filter(|s| !s.trim().is_empty()) {
+            let mut 請求頭 = List::new();
+            請求頭.append(&format!("Authorization: Bearer {}", token))?;
+            客戶端.http_headers(請求頭)?;
+        }
+        Ok(())
+    };
+    配置().map_err(網絡錯誤)?;
     Ok(客戶端)
 }
 
@@ -94,7 +151,7 @@ fn 全部附件下載鏈接清單(
             }
         }
         Err(e) => {
-            eprintln!("API 請求錯誤: {}", e);
+            eprintln!("API 請求錯誤: {}", 格式化網絡錯誤(&e));
         }
     }
     附件下載鏈接清單
@@ -192,8 +249,8 @@ fn 下載並更新引擎庫(
     }
 
     let mut 客戶端 = 構造請求客戶端(&下載鏈接, 代理, None)?;
-    客戶端.fail_on_error(true)?;
-    客戶端.progress(true)?;
+    客戶端.fail_on_error(true).map_err(網絡錯誤)?;
+    客戶端.progress(true).map_err(網絡錯誤)?;
 
     // 創建進度條並設置樣式
     let 進度條 = ProgressBar::new(0);
@@ -221,47 +278,53 @@ fn 下載並更新引擎庫(
     let mut 寫入錯誤: Option<std::io::Error> = None;
     let 下載結果 = {
         let mut 傳輸 = 客戶端.transfer();
-        傳輸.progress_function(|總字節, 已下載, _, _| {
-            if 總字節 > 0.0 {
-                進度條.set_length(總字節 as u64);
-            }
-            let 已下載數 = 已下載 as u64;
-            進度條.set_position(已下載數);
-            let 歷時 = 開始的時間.elapsed().as_secs_f64();
-            if 歷時 > 0.0 {
-                let 網速 = 已下載 / 歷時;
-                let 網速字符串 = if 網速 >= 1_048_576.0 {
-                    format!("{:.2} MB/s", 網速 / 1_048_576.0)
-                } else if 網速 >= 1_024.0 {
-                    format!("{:.2} KB/s", 網速 / 1_024.0)
-                } else {
-                    format!("{:.2} B/s", 網速)
-                };
-                進度條.set_message(format!("[{}]\n {} 下載中... ", 網速字符串, 文件名));
-            }
-            true
-        })?;
-        傳輸.write_function(|數據| match 目標文件.write_all(數據) {
-            Ok(()) => Ok(數據.len()),
-            Err(e) => {
-                寫入錯誤 = Some(e);
-                Ok(0)
-            }
-        })?;
+        傳輸
+            .progress_function(|總字節, 已下載, _, _| {
+                if 總字節 > 0.0 {
+                    進度條.set_length(總字節 as u64);
+                }
+                let 已下載數 = 已下載 as u64;
+                進度條.set_position(已下載數);
+                let 歷時 = 開始的時間.elapsed().as_secs_f64();
+                if 歷時 > 0.0 {
+                    let 網速 = 已下載 / 歷時;
+                    let 網速字符串 = if 網速 >= 1_048_576.0 {
+                        format!("{:.2} MB/s", 網速 / 1_048_576.0)
+                    } else if 網速 >= 1_024.0 {
+                        format!("{:.2} KB/s", 網速 / 1_024.0)
+                    } else {
+                        format!("{:.2} B/s", 網速)
+                    };
+                    進度條.set_message(format!("[{}]\n {} 下載中... ", 網速字符串, 文件名));
+                }
+                true
+            })
+            .map_err(網絡錯誤)?;
+        傳輸
+            .write_function(|數據| match 目標文件.write_all(數據) {
+                Ok(()) => Ok(數據.len()),
+                Err(e) => {
+                    寫入錯誤 = Some(e);
+                    Ok(0)
+                }
+            })
+            .map_err(網絡錯誤)?;
         傳輸.perform()
     };
 
     if let Some(e) = 寫入錯誤 {
         進度條.abandon();
+        eprintln!();
         return Err(e.into());
     }
     if let Err(e) = 下載結果 {
         進度條.abandon();
+        eprintln!();
         let 狀態碼 = 客戶端.response_code().unwrap_or(0);
         if 狀態碼 >= 400 {
-            anyhow::bail!("下載文件失敗: HTTP {} ({})", 狀態碼, e);
+            anyhow::bail!("下載文件失敗: HTTP {} ({})", 狀態碼, 格式化網絡錯誤(&e));
         }
-        return Err(e.into());
+        return Err(網絡錯誤(e));
     }
 
     目標文件.flush()?;
@@ -442,4 +505,23 @@ fn 驗證文件哈希(path: &Path, 摘要: &str) -> anyhow::Result<bool> {
     let 預期 = 摘要.strip_prefix("sha256:").unwrap_or(摘要).to_lowercase();
     let 實際 = 文件_sha256(path)?.to_lowercase();
     Ok(實際 == 預期)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::清理額外信息;
+
+    #[test]
+    fn 測試清理schannel亂碼並保留錯誤碼() {
+        let 原始 = "schannel: failed to read data from server: SEC_E_DECRYPT_FAILURE (0x80090330) - \u{FFFD}\u{FFFD}ָ\u{FFFD}";
+        assert_eq!(
+            清理額外信息(原始),
+            "schannel: failed to read data from server: SEC_E_DECRYPT_FAILURE (0x80090330)"
+        );
+        assert_eq!(
+            清理額外信息("schannel: failed to receive handshake, SSL/TLS connection failed"),
+            "schannel: failed to receive handshake, SSL/TLS connection failed"
+        );
+        assert_eq!(清理額外信息("error\u{FFFD} message  "), "error message");
+    }
 }
