@@ -368,6 +368,50 @@ fn 通配符轉正則(模式: &str) -> anyhow::Result<Regex> {
     Regex::new(&正則文本).with_context(|| format!("無效的文件匹配模式: {}", 模式))
 }
 
+fn 構造同目錄臨時路徑(目標路徑: &Path) -> PathBuf {
+    let 文件名 = 目標路徑
+        .file_name()
+        .map(|n| n.to_string_lossy())
+        .unwrap_or_else(|| "file".into());
+    let 臨時名 = format!(".rime-tmp-{}-{}", std::process::id(), 文件名);
+    match 目標路徑.parent() {
+        Some(父目錄) if !父目錄.as_os_str().is_empty() => 父目錄.join(臨時名),
+        _ => PathBuf::from(臨時名),
+    }
+}
+
+/// 優先以寫時複製 (reflink / CoW) 複製文件以節省磁盤空間,
+/// 在不支持 reflink 的文件系統或跨分區場景下自動回退爲標準複製.
+/// 覆寫既有文件時先寫入同目錄臨時文件再替換, 兼容 macOS APFS `clonefile` 並避免半寫損壞.
+fn 寫時複製文件(源路徑: &Path, 目標路徑: &Path) -> anyhow::Result<()> {
+    if 目標路徑.exists() {
+        let 臨時路徑 = 構造同目錄臨時路徑(目標路徑);
+        let _ = fs::remove_file(&臨時路徑);
+        let 結果 = reflink_copy::reflink_or_copy(源路徑, &臨時路徑)
+            .and_then(|_| fs::rename(&臨時路徑, 目標路徑));
+        if let Err(e) = 結果 {
+            let _ = fs::remove_file(&臨時路徑);
+            return Err(e).with_context(|| {
+                format!(
+                    "複製文件失敗: {} -> {}",
+                    源路徑.display(),
+                    目標路徑.display()
+                )
+            });
+        }
+        return Ok(());
+    }
+
+    reflink_copy::reflink_or_copy(源路徑, 目標路徑).with_context(|| {
+        format!(
+            "複製文件失敗: {} -> {}",
+            源路徑.display(),
+            目標路徑.display()
+        )
+    })?;
+    Ok(())
+}
+
 pub(crate) fn 按需複製文件(
     源路徑: &Path, 目標路徑: &Path
 ) -> anyhow::Result<安裝統計> {
@@ -384,7 +428,7 @@ fn 按需安全複製文件(
             fs::create_dir_all(父目錄)?;
         }
         log::info!("新增文件: {} -> {}", 源路徑.display(), 目標路徑.display());
-        fs::copy(源路徑, 目標路徑)?;
+        寫時複製文件(源路徑, 目標路徑)?;
         if let Some(護) = 保護 {
             護.指紋表.記錄(目標路徑, 計算文件指紋(目標路徑)?);
         }
@@ -412,7 +456,7 @@ fn 按需安全複製文件(
                 源路徑.display(),
                 目標路徑.display()
             );
-            fs::copy(源路徑, 目標路徑)?;
+            寫時複製文件(源路徑, 目標路徑)?;
             護.指紋表.記錄(目標路徑, 計算文件指紋(目標路徑)?);
             return Ok(安裝統計 { 更新文件數: 1 });
         }
@@ -421,7 +465,7 @@ fn 按需安全複製文件(
             源路徑.display(),
             目標路徑.display()
         );
-        fs::copy(源路徑, 目標路徑)?;
+        寫時複製文件(源路徑, 目標路徑)?;
         Ok(安裝統計 { 更新文件數: 1 })
     } else {
         log::debug!("跳過未變動文件: {}", 目標路徑.display());
@@ -742,5 +786,27 @@ mod tests {
             fs::read_to_string(目標.join("luna_pinyin.schema.yaml")).unwrap(),
             "user_edited_v2\n"
         );
+    }
+
+    #[test]
+    fn 測試寫時複製文件_新建與寫入隔離與覆寫() {
+        let tmp = tempfile::tempdir().unwrap();
+        let 源 = tmp.path().join("src.gram");
+        let 目標 = tmp.path().join("dst.gram");
+        fs::write(&源, b"initial-gram-payload").unwrap();
+
+        // 1. 首次複製 (支持 CoW 的文件系統上走 reflink, 否則回退標準複製)
+        let 統計1 = assert_ok!(按需複製文件(&源, &目標));
+        assert_eq!(統計1.更新文件數, 1);
+        assert_eq!(fs::read(&目標).unwrap(), b"initial-gram-payload");
+
+        // 2. 修改目標文件不得污染源文件 (驗證寫時複製隔離)
+        fs::write(&目標, b"edited-target-payload").unwrap();
+        assert_eq!(fs::read(&源).unwrap(), b"initial-gram-payload");
+
+        // 3. 覆寫既有不同內容的目標文件應成功
+        let 統計2 = assert_ok!(按需複製文件(&源, &目標));
+        assert_eq!(統計2.更新文件數, 1);
+        assert_eq!(fs::read(&目標).unwrap(), b"initial-gram-payload");
     }
 }
