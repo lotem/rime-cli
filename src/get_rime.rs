@@ -1,6 +1,6 @@
+use curl::easy::{Easy, List};
 use indicatif::{ProgressBar, ProgressStyle};
 use regex::Regex;
-use reqwest::{self, header::CONTENT_LENGTH};
 use rime_plum::下載參數;
 use sha2::{Digest, Sha256};
 use std::{
@@ -26,8 +26,28 @@ struct 版本信息 {
     附件清單: Vec<附件信息>,
 }
 
+fn 構造請求客戶端(
+    鏈接: &str,
+    代理: Option<&str>,
+    令牌: Option<&str>,
+) -> anyhow::Result<Easy> {
+    let mut 客戶端 = Easy::new();
+    客戶端.url(鏈接)?;
+    客戶端.follow_location(true)?;
+    客戶端.useragent(concat!("rime-cli/", env!("CARGO_PKG_VERSION")))?;
+    if let Some(代理地址) = 代理.filter(|s| !s.trim().is_empty()) {
+        客戶端.proxy(代理地址)?;
+    }
+    if let Some(token) = 令牌.filter(|s| !s.trim().is_empty()) {
+        let mut 請求頭 = List::new();
+        請求頭.append(&format!("Authorization: Bearer {}", token))?;
+        客戶端.http_headers(請求頭)?;
+    }
+    Ok(客戶端)
+}
+
 // 獲取指定版本的全部附件下載鏈接
-async fn 全部附件下載鏈接清單(
+fn 全部附件下載鏈接清單(
     版本: Option<&str>,
     代理: Option<&str>,
     令牌: Option<&str>,
@@ -42,32 +62,39 @@ async fn 全部附件下載鏈接清單(
         )
     };
     let mut 附件下載鏈接清單: Vec<附件信息> = Vec::new();
-    let 終端 = if let Some(代理地址) = 代理 {
-        reqwest::Client::builder()
-            .proxy(reqwest::Proxy::all(代理地址).unwrap())
-            .build()
-            .unwrap()
-    } else {
-        reqwest::Client::new()
+    let mut 客戶端 = match 構造請求客戶端(&接口鏈接, 代理, 令牌) {
+        Ok(c) => c,
+        Err(e) => {
+            eprintln!("初始化網絡請求失敗: {}", e);
+            return 附件下載鏈接清單;
+        }
     };
-    let mut 請求 = 終端.get(&接口鏈接).header("User-Agent", "Rust reqwest");
-    if let Some(token) = 令牌 {
-        請求 = 請求.bearer_auth(token);
-    }
-    let 網絡響應 = 請求.send().await;
-    match 網絡響應 {
-        Ok(響應) if 響應.status().is_success() => {
-            if let Ok(版本_json) = 響應.json::<版本信息>().await {
-                附件下載鏈接清單.extend(版本_json.附件清單);
+
+    let mut 響應體 = Vec::new();
+    let 執行結果 = {
+        let mut 傳輸 = 客戶端.transfer();
+        傳輸
+            .write_function(|數據| {
+                響應體.extend_from_slice(數據);
+                Ok(數據.len())
+            })
+            .and_then(|_| 傳輸.perform())
+    };
+    match 執行結果 {
+        Ok(()) => {
+            let 狀態碼 = 客戶端.response_code().unwrap_or(0);
+            if (200..300).contains(&狀態碼) {
+                if let Ok(版本_json) = serde_json::from_slice::<版本信息>(&響應體) {
+                    附件下載鏈接清單.extend(版本_json.附件清單);
+                } else {
+                    eprintln!("解析 JSON 失敗");
+                }
             } else {
-                eprintln!("解析 JSON 失败");
+                eprintln!("API 請求失敗: HTTP {}", 狀態碼);
             }
         }
-        Ok(響應) => {
-            eprintln!("API請求失敗: {}", 響應.status());
-        }
         Err(e) => {
-            eprintln!("API請求錯誤: {}", e);
+            eprintln!("API 請求錯誤: {}", e);
         }
     }
     附件下載鏈接清單
@@ -79,8 +106,7 @@ fn 獲取最終下載鏈接(
     代理: Option<&str>,
     令牌: Option<&str>,
 ) -> Option<附件信息> {
-    let 執行期 = tokio::runtime::Runtime::new().unwrap();
-    let 鏈接清單 = 執行期.block_on(全部附件下載鏈接清單(版本, 代理, 令牌));
+    let 鏈接清單 = 全部附件下載鏈接清單(版本, 代理, 令牌);
     let 系統 = match std::env::consts::OS {
         "windows" => "Windows",
         "macos" => "macOS",
@@ -148,26 +174,6 @@ fn 下載並更新引擎庫(
             .and_then(|名字| 名字.to_str().map(|s| s.to_string()))
             .unwrap_or_else(|| "无效文件名".to_string());
     }
-    let 終端 = if let Some(代理地址) = 代理 {
-        reqwest::blocking::Client::builder()
-            .proxy(reqwest::Proxy::all(代理地址).unwrap())
-            .build()
-            .unwrap()
-    } else {
-        reqwest::blocking::Client::new()
-    };
-    let mut 網絡響應 = 終端.get(下載鏈接.as_str()).send()?;
-    if !網絡響應.status().is_success() {
-        eprintln!("網絡響應不成功");
-        anyhow::bail!(format!("下載文件 '{}' 失敗 orz", 網絡響應.status()));
-    }
-    let 目標下載文件大小 = 網絡響應
-        .headers()
-        .get(CONTENT_LENGTH)
-        .and_then(|len| len.to_str().ok())
-        .and_then(|s| s.parse::<u64>().ok())
-        .unwrap_or(0);
-
     // 若本地已存在且 sha256 匹配, 直接使用
     let 本地文件路徑 = PathBuf::from(&文件名);
     if 本地文件路徑.exists() {
@@ -184,8 +190,13 @@ fn 下載並更新引擎庫(
             }
         }
     }
+
+    let mut 客戶端 = 構造請求客戶端(&下載鏈接, 代理, None)?;
+    客戶端.fail_on_error(true)?;
+    客戶端.progress(true)?;
+
     // 創建進度條並設置樣式
-    let 進度條 = ProgressBar::new(目標下載文件大小);
+    let 進度條 = ProgressBar::new(0);
     進度條.set_style(
         ProgressStyle::default_bar()
             .template("{spinner}[{bar:40}] {percent}% ({bytes} / {total_bytes}) (eta: {eta}) {msg}")
@@ -205,31 +216,56 @@ fn 下載並更新引擎庫(
             }
         }
     };
-    let mut 緩存 = [0u8; 16 * 1024]; // 16KB per read
-    let mut 已下載字節數 = 0u64;
-    let 開始的時間 = Instant::now(); // Start the timer for speed calculation
-                                     // 下載寫入文件, 並更新進度條
-    while let Ok(待讀取字節數) = 網絡響應.read(&mut 緩存) {
-        // 下載已完成
-        if 待讀取字節數 == 0 {
-            進度條.set_message(format!("\n '{}' 下載完成!", 文件名));
-            break;
-        }
-        目標文件.write_all(&緩存[..待讀取字節數])?;
-        已下載字節數 += 待讀取字節數 as u64;
-        進度條.set_position(已下載字節數);
-        let 歷時 = 開始的時間.elapsed().as_secs_f64();
-        let 網速 = 已下載字節數 as f64 / 歷時;
-        let 網速字符串 = if 網速 >= 1_048_576.0 {
-            format!("{:.2} MB/s", 網速 / 1_048_576.0)
-        } else if 網速 >= 1_024.0 {
-            format!("{:.2} KB/s", 網速 / 1_024.0)
-        } else {
-            format!("{:.2} B/s", 網速)
-        };
-        進度條.set_message(format!("[{}]\n {} 下載中... ", 網速字符串, 文件名));
+
+    let 開始的時間 = Instant::now();
+    let mut 寫入錯誤: Option<std::io::Error> = None;
+    let 下載結果 = {
+        let mut 傳輸 = 客戶端.transfer();
+        傳輸.progress_function(|總字節, 已下載, _, _| {
+            if 總字節 > 0.0 {
+                進度條.set_length(總字節 as u64);
+            }
+            let 已下載數 = 已下載 as u64;
+            進度條.set_position(已下載數);
+            let 歷時 = 開始的時間.elapsed().as_secs_f64();
+            if 歷時 > 0.0 {
+                let 網速 = 已下載 / 歷時;
+                let 網速字符串 = if 網速 >= 1_048_576.0 {
+                    format!("{:.2} MB/s", 網速 / 1_048_576.0)
+                } else if 網速 >= 1_024.0 {
+                    format!("{:.2} KB/s", 網速 / 1_024.0)
+                } else {
+                    format!("{:.2} B/s", 網速)
+                };
+                進度條.set_message(format!("[{}]\n {} 下載中... ", 網速字符串, 文件名));
+            }
+            true
+        })?;
+        傳輸.write_function(|數據| match 目標文件.write_all(數據) {
+            Ok(()) => Ok(數據.len()),
+            Err(e) => {
+                寫入錯誤 = Some(e);
+                Ok(0)
+            }
+        })?;
+        傳輸.perform()
+    };
+
+    if let Some(e) = 寫入錯誤 {
+        進度條.abandon();
+        return Err(e.into());
     }
-    // 結束進度條
+    if let Err(e) = 下載結果 {
+        進度條.abandon();
+        let 狀態碼 = 客戶端.response_code().unwrap_or(0);
+        if 狀態碼 >= 400 {
+            anyhow::bail!("下載文件失敗: HTTP {} ({})", 狀態碼, e);
+        }
+        return Err(e.into());
+    }
+
+    目標文件.flush()?;
+    進度條.set_message(format!("\n '{}' 下載完成!", 文件名));
     進度條.finish();
     println!();
     // 下載完成後驗證sha256
