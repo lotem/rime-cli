@@ -280,8 +280,9 @@ enum 子命令 {
         /// 僅查詢指定變量的值 (可選: RIME_WORKSPACE, DOWNLOAD_DIR, SOURCE_DIR, STAGING_DIR, TARGET_DIR, RIME_FRONTEND, DETECTED_FRONTENDS)
         vars: Vec<String>,
     },
-    /// 更新引擎庫
+    /// 更新引擎庫 (默認更新 rime 所在目錄; 顯式指定 --frontend 時更新對應前端)
     Get {
+        /// 指定 librime 版本標籤 (留空則獲取最新正式版, 如 1.18.0)
         tag: Option<String>,
         #[structopt(flatten)]
         下載選項: 下載選項,
@@ -703,7 +704,16 @@ fn main() -> anyhow::Result<()> {
         子命令::Get { tag, 下載選項 } => {
             let 下載參數 = 下載選項.轉爲下載參數(參數.靜默);
             let 目標版本 = tag.unwrap_or_default();
-            get_rime::更新引擎庫(&目標版本, &下載參數)?;
+            // 僅響應顯式傳入的 --frontend / RIME_FRONTEND, 不從 config.toml 配置檔繼承,
+            // 避免配置了 [profile.default] frontend = "auto" 後無法通過 `rime get` 更新自身目錄的引擎庫.
+            let 顯式前端 = 參數
+                .場地
+                .前端
+                .as_deref()
+                .map(str::trim)
+                .filter(|s| !s.is_empty());
+            let 緩存目錄 = 場地.工作區.join("cache");
+            get_rime::更新引擎庫(&目標版本, 顯式前端, &緩存目錄, 參數.靜默, &下載參數)?;
         }
         子命令::Install {
             不下載,
