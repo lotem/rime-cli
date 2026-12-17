@@ -4,7 +4,7 @@ default-members = [".", "crates/rime-plum"]
 resolver = "2"
 
 [workspace.package]
-version = "0.3.0"
+version = "0.4.0"
 edition = "2021"
 authors = ["Rime Developers"]
 license = "MIT"
@@ -37,7 +37,7 @@ curl = "0.4"
 env_logger = "0.11.6"
 indicatif = "0.17.11"
 log = "0.4.26"
-rime-plum = { version = "0.3.0", path = "crates/rime-plum" }
+rime-plum = { version = "0.4.0", path = "crates/rime-plum" }
 serde = { version = "1.0", features = ["derive"] }
 serde_json = "1.0"
 sha2 = "0.10"

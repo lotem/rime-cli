@@ -1,3 +1,24 @@
+## [0.4.0] - 2026-12-17
+
+### 🚀 Features
+
+- 支持安裝文件使用 reflink-copy 寫時複製 #11
+- 支持 rime get 引擎庫, 默認更新自身目錄, 顯式 --frontend 更新前端
+
+### 🐛 Bug Fixes
+
+- Windows schannel 撤銷檢查失敗與錯誤文本亂碼
+- rime new 配方模板中的步驟寫作表數組
+
+### 🚜 Refactor
+
+- get_rime 復用 curl+serde_json 取代 reqwest+tokio
+
+### 💼 Other
+
+- 二進制程序瘦身
+- MSVC 延遲加載 rime.dll
+
 ## [0.3.0] - 2026-12-14
 
 ### 🚀 Features
