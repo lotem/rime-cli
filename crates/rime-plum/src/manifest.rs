@@ -874,7 +874,7 @@ fn 生成方案倉庫模板(
     };
 
     let 步驟註釋 = if 探測方案.is_empty() {
-        "# 可選後置步驟 (安裝文件之後依序執行)\n# steps = [\n#   { patch = { config = \"default\", key = \"menu/page_size\", value = \"9\" } },\n# ]\n"
+        "# 可選後置步驟 (安裝文件之後依序執行)\n# [[steps]]\n# patch = { config = \"default\", key = \"menu/page_size\", value = \"9\" }\n"
             .to_string()
     } else {
         let 方案數組文本 = 探測方案
@@ -883,7 +883,7 @@ fn 生成方案倉庫模板(
             .collect::<Vec<_>>()
             .join(", ");
         format!(
-            "# 可選後置步驟 (安裝文件之後依序執行)\n# steps = [\n#   {{ add = [{方案數組文本}] }},\n#   {{ patch = {{ config = \"default\", key = \"menu/page_size\", value = \"9\" }} }},\n# ]\n"
+            "# 可選後置步驟 (安裝文件之後依序執行)\n# [[steps]]\n# add = [{方案數組文本}]\n#\n# [[steps]]\n# patch = {{ config = \"default\", key = \"menu/page_size\", value = \"9\" }}\n"
         )
     };
 
@@ -1613,6 +1613,31 @@ source = "lotem/rime-my-pkg"
         let 方案說明 = assert_ok!(配方說明::從文件讀取(&方案結果.文件路徑));
         assert_eq!(方案說明.recipe.id.as_deref(), Some("rime-wubi"));
         assert!(方案說明.recipe.dependencies.is_empty());
+
+        // 4. 將模板中所有被註釋的示例代碼塊全部解除註釋後, 仍須爲合法 TOML (特別是 [[steps]] 不被歸入 [params])
+        let 解除註釋文本: String = 方案原文
+            .lines()
+            .map(|行| {
+                if let Some(去井) = 行.strip_prefix("# ") {
+                    if 去井.starts_with('[')
+                        || 去井.starts_with("source =")
+                        || 去井.starts_with("assets =")
+                        || 去井.starts_with("exclude =")
+                        || 去井.starts_with("schema =")
+                        || 去井.starts_with("add =")
+                        || 去井.starts_with("patch =")
+                    {
+                        return 去井;
+                    }
+                }
+                行
+            })
+            .collect::<Vec<_>>()
+            .join("\n");
+        let 完整說明 = assert_ok!(配方說明::從文本解析(&解除註釋文本));
+        assert!(完整說明.install.is_some());
+        assert!(完整說明.params.contains_key("schema"));
+        assert_eq!(完整說明.全部步驟().len(), 2);
     }
 
     #[test]
