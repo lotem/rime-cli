@@ -19,8 +19,18 @@ jobs:
     runs-on: ${{ matrix.os }}
     strategy:
       fail-fast: false
+      # aarch64 使用 GitHub 託管的 ARM 跑者; asset 同時決定上傳工件與發佈文件名.
+      # x86_64 文件名保持不變, 以免破壞 rime/plum 一鍵安裝腳本的既有查找邏輯.
       matrix:
-        os: [ubuntu-latest, windows-latest, macos-latest]
+        include:
+          - os: ubuntu-latest
+            asset: rime-cli-Linux.tar.gz
+          - os: ubuntu-24.04-arm
+            asset: rime-cli-Linux-aarch64.tar.gz
+          - os: macos-latest
+            asset: rime-cli-macOS.tar.gz
+          - os: windows-latest
+            asset: rime-cli-Windows
     steps:
       - name: Checkout code
         uses: actions/checkout@v4
@@ -101,8 +111,8 @@ jobs:
         if: runner.os != 'Windows'
         uses: actions/upload-artifact@v4
         with:
-          name: rime-cli-${{ runner.os }}
-          path: rime-cli-${{ runner.os }}.tar.gz
+          name: rime-cli-${{ runner.os }}-${{ runner.arch }}
+          path: ${{ matrix.asset }}
 
       - name: Archive production artifacts (Windows)
         if: runner.os == 'Windows'
@@ -146,6 +156,7 @@ jobs:
           generate_release_notes: false
           files: |
             dist/rime-cli-Linux.tar.gz
+            dist/rime-cli-Linux-aarch64.tar.gz
             dist/rime-cli-macOS.tar.gz
             dist/rime-cli-Windows.7z
             dist/rime-cli-Windows.zip

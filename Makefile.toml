@@ -167,10 +167,27 @@ mac_alias = "package-release-mac"
 windows_alias = "package-release-windows"
 
 [tasks.package-release-linux]
-description = "爲 Linux 平台收集二進位檔與文檔, 並打包爲 tar.gz"
+description = "爲 Linux 平台收集二進位檔與文檔, 並按架構打包爲 tar.gz"
 script = '''
+set -eu
+
+# x86_64 沿用舊文件名以保持 rime/plum 一鍵安裝腳本兼容; aarch64 使用獨立文件名.
+machine="$(uname -m)"
+case "${machine}" in
+  x86_64|amd64)
+    asset="rime-cli-Linux.tar.gz"
+    ;;
+  aarch64|arm64)
+    asset="rime-cli-Linux-aarch64.tar.gz"
+    ;;
+  *)
+    echo "錯誤: 暫不支持打包 Linux ${machine} 架構" >&2
+    exit 1
+    ;;
+esac
+
 cp target/release/rime ./
-tar -czf rime-cli-Linux.tar.gz rime LICENSE README.md
+tar -czf "${asset}" rime LICENSE README.md
 '''
 
 [tasks.package-release-mac]

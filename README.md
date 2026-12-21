@@ -18,7 +18,16 @@ curl -fsSL https://raw.githubusercontent.com/rime/plum/master/rime-install | bas
 irm https://raw.githubusercontent.com/rime/plum/master/rime-install.ps1 | iex
 ```
 
-亦可前往 [Releases](https://github.com/lotem/rime-cli/releases/latest) 手動下載對應平台的壓縮包 (Linux `tar.gz`, macOS `tar.gz`, Windows `zip` / `7z`).
+亦可前往 [Releases](https://github.com/lotem/rime-cli/releases/latest) 手動下載對應平台的壓縮包, 解壓後將 `rime` (Windows 爲 `rime.exe`) 放入 `~/.rime/bin`:
+
+| 平台 | 壓縮包 |
+| --- | --- |
+| Linux x86_64 | `rime-cli-Linux.tar.gz` |
+| Linux aarch64 (樹莓派, Termux 等) | `rime-cli-Linux-aarch64.tar.gz` |
+| macOS (Apple Silicon) | `rime-cli-macOS.tar.gz` |
+| Windows | `rime-cli-Windows.zip` / `rime-cli-Windows.7z` |
+
+`rime/plum` 一鍵腳本目前仍按 x86_64 選擇 Linux 壓縮包; 在 aarch64 設備上請先手動下載上表對應的歸檔, 或設定 `RIME_CLI_ASSET=rime-cli-Linux-aarch64.tar.gz` (須搭配已識別 aarch64 的腳本版本). Linux 二進位檔動態鏈接系統 `librime`, 運行前請通過包管理器安裝 (`Debian/Ubuntu`: `sudo apt install librime1t64`, `Arch`: `sudo pacman -S librime`, `Fedora`: `sudo dnf install librime`).
 
 ## 快速上手
 
@@ -157,4 +166,4 @@ cargo test -p rime-plum --no-default-features -- --test-threads=1
 RUSTDOCFLAGS="-D warnings" cargo doc -p rime-plum --no-default-features --no-deps
 ```
 
-若不使用 `cargo-make`, macOS / Windows 手動執行 `cargo` 時需自行設置 `LIBRIME_INCLUDE_DIR="${PWD}/librime/dist/include"` 與 `LIBRIME_LIB_DIR="${PWD}/librime/dist/lib"` (macOS 另需 `RUSTFLAGS="-C link-arg=-Wl,-rpath,@executable_path"`; 直接運行 `./target/debug/rime` 需設置 `DYLD_FALLBACK_LIBRARY_PATH="${PWD}/librime/dist/lib"`). Linux 預編譯二進制動態鏈接系統 `librime`, 運行前請安裝 `librime1` (Debian/Ubuntu) 或對應發行版軟件包.
+若不使用 `cargo-make`, macOS / Windows 手動執行 `cargo` 時需自行設置 `LIBRIME_INCLUDE_DIR="${PWD}/librime/dist/include"` 與 `LIBRIME_LIB_DIR="${PWD}/librime/dist/lib"` (macOS 另需 `RUSTFLAGS="-C link-arg=-Wl,-rpath,@executable_path"`; 直接運行 `./target/debug/rime` 需設置 `DYLD_FALLBACK_LIBRARY_PATH="${PWD}/librime/dist/lib"`). Linux 預編譯二進制動態鏈接系統 `librime`, 運行前請安裝 `librime1t64` (Debian 13+) / `librime1` (舊版 Debian/Ubuntu) 或對應發行版軟件包.
