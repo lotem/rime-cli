@@ -209,7 +209,7 @@ sequenceDiagram
     CLI->>FS: 1. 載入 config.toml 與生效名錄 (含詞法作用域名錄)
     CLI->>FS: 2. 展開依賴圖 (去重 + 循環檢測) 並同步遠端倉庫 -> pkg/
     CLI->>FS: 3. 分流編譯期源碼 -> src/, 運行時資源 -> stage/
-    CLI->>FS: 4. 執行步驟 (add / patch -> src/*.custom.yaml; select -> target/user.yaml)
+    CLI->>FS: 4. 執行步驟 (add / patch -> src/*.custom.yaml, select -> target/user.yaml)
     Note over CLI,FS: 若指定 --dry-run (白跑), 僅輸出展開計劃後結束, 不落盤
     CLI->>FS: 5. (--build / --deploy) RimeDeploy(src -> stage/build)
     CLI->>FS: 6. (--deploy) RimeInitialize(stage) 驗證方案會話
