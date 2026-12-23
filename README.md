@@ -25,7 +25,7 @@ irm https://raw.githubusercontent.com/rime/plum/master/rime-install.ps1 | iex
 | Linux x86_64 | `rime-cli-Linux.tar.gz` |
 | Linux aarch64 (樹莓派, Termux 等) | `rime-cli-Linux-aarch64.tar.gz` |
 | macOS (Apple Silicon) | `rime-cli-macOS.tar.gz` |
-| Windows | `rime-cli-Windows.zip` / `rime-cli-Windows.7z` |
+| Windows | `rime-cli-Windows.zip` |
 
 `rime/plum` 一鍵腳本目前仍按 x86_64 選擇 Linux 壓縮包; 在 aarch64 設備上請先手動下載上表對應的歸檔, 或設定 `RIME_CLI_ASSET=rime-cli-Linux-aarch64.tar.gz` (須搭配已識別 aarch64 的腳本版本). Linux 二進位檔動態鏈接系統 `librime`, 運行前請通過包管理器安裝 (`Debian/Ubuntu`: `sudo apt install librime1t64`, `Arch`: `sudo pacman -S librime`, `Fedora`: `sudo dnf install librime`).
 
@@ -156,7 +156,7 @@ cargo make build            # 構建工作區 (rime-plum 與 rime-cli)
 cargo make test             # 單線程運行全部單元測試 (避免 librime 單例競態)
 cargo make clippy           # 嚴格靜態檢查 (-D warnings)
 cargo make run list         # 運行 rime 命令行工具
-cargo make package-release  # 打包當前平台發佈歸檔 (Linux/macOS tar.gz, Windows zip 與 7z)
+cargo make package-release  # 打包當前平台發佈歸檔 (Linux/macOS tar.gz, Windows zip)
 ```
 
 若僅驗證純 Rust 庫 `rime-plum` (不依賴 C++ `librime`), 可關閉默認特性運行:
