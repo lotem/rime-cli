@@ -1,3 +1,14 @@
+## [0.5.0] - 2026-12-29
+
+### 🚀 Features
+
+- *(ci)* 支援 aarch64 Linux 預編譯版本
+
+### ⚙️ Miscellaneous Tasks
+
+- Windows 只打包 zip 廢除 7z, 統一各平臺打包步驟
+- 修復設計文檔中的時序圖代碼錯誤
+
 ## [0.4.0] - 2026-12-17
 
 ### 🚀 Features
